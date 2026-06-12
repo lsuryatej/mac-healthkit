@@ -7,10 +7,12 @@ set -euo pipefail
 
 STATE_DIR="$HOME/.mac-healthkit"
 STATE_FILE="$STATE_DIR/watch_state.txt"
+EVENTS_FILE="$STATE_DIR/logs/events.csv"
 DEBOUNCE_MINUTES=30
 
-mkdir -p "$STATE_DIR"
+mkdir -p "$STATE_DIR" "$STATE_DIR/logs"
 touch "$STATE_FILE"
+[ -f "$EVENTS_FILE" ] || echo "timestamp,type,detail" > "$EVENTS_FILE"
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 float_gt() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a+0 > b+0)}'; }
@@ -43,6 +45,16 @@ send_notification() {
     2>/dev/null || true
 }
 
+# Persist every fired alert so the weekly report can show an incident history.
+# Notifications evaporate; this is the paper trail.
+log_event() {
+  local type="$1" detail="$2"
+  # Strip quotes/commas so the CSV stays parseable
+  detail=$(echo "$detail" | tr -d '",' )
+  printf '"%s",%s,"%s"\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$type" "$detail" \
+    >> "$EVENTS_FILE"
+}
+
 # ── [1] Load average > 6 ─────────────────────────────────────────────────────
 LOAD_RAW=$(sysctl -n vm.loadavg 2>/dev/null || true)
 LOAD_1M=$(echo "$LOAD_RAW" | awk '{print $2}')
@@ -53,7 +65,8 @@ if float_gt "${LOAD_1M:-0}" "6"; then
   if debounce_check "$KEY"; then
     TOP_PROC=$(ps -axco "pid,pcpu,comm" 2>/dev/null | awk 'NR>1' | sort -rk2 | head -1 \
       | awk '{printf "%s (%.0f%%)", $3, $2}')
-    send_notification "⚠️ High CPU Load" "Load: ${LOAD_1M} — top: ${TOP_PROC}. Run mac_check.sh"
+    send_notification "⚠️ High CPU Load" "Load: ${LOAD_1M} — top: ${TOP_PROC}. Run mhk for details."
+    log_event "load_high" "load ${LOAD_1M} top ${TOP_PROC}"
     debounce_record "$KEY"
   fi
 fi
@@ -69,6 +82,7 @@ if float_lt "${free_pct}" "15"; then
     TOP_MEM=$(ps -axco "rss,comm" 2>/dev/null | awk 'NR>1' | sort -rn | head -1 \
       | awk '{printf "%s (%dMB)", $2, int($1/1024)}')
     send_notification "⚠️ Low Memory" "Only ${free_pct}% free. Top: ${TOP_MEM}. Run: sudo purge"
+    log_event "mem_low" "${free_pct}% free top ${TOP_MEM}"
     debounce_record "$KEY"
   fi
 fi
@@ -82,6 +96,7 @@ if [ "${THERMAL_LEVEL}" -gt 20 ]; then
       | awk '{printf "%s (%.0f%%)", $2, $1}')
     send_notification "🌡️ Thermal Throttling" \
       "Mac is throttling (level ${THERMAL_LEVEL}). Top CPU: ${TOP_CPU}. Check ventilation."
+    log_event "thermal" "level ${THERMAL_LEVEL} top ${TOP_CPU}"
     debounce_record "$KEY"
   fi
 fi
@@ -89,14 +104,29 @@ fi
 # ── [4] Battery low (on battery, < 10%) ──────────────────────────────────────
 BATTERY_RAW=$(ioreg -r -c AppleSmartBattery -n AppleSmartBattery 2>/dev/null || true)
 if [ -n "$BATTERY_RAW" ]; then
-  batt_current=$(echo "$BATTERY_RAW" | awk '/"CurrentCapacity"/{print $NF}')
-  batt_max=$(echo     "$BATTERY_RAW" | awk '/"MaxCapacity"/{print $NF}')
-  is_charging=$(echo  "$BATTERY_RAW" | awk '/"IsCharging"/{print $NF}')
-  ext_conn=$(echo     "$BATTERY_RAW" | awk '/"ExternalConnected"/{print $NF}')
+  # ioreg packs all battery properties onto one line on Apple Silicon, so
+  # awk $NF returns the whole trailing dictionary. Extract exact key=value.
+  _batt_int() { echo "$BATTERY_RAW" \
+    | grep -oE "\"${1}\"[[:space:]]*=[[:space:]]*[0-9]+" \
+    | grep -oE '[0-9]+$' | head -1; }
+  _batt_str() { echo "$BATTERY_RAW" \
+    | grep -oE "\"${1}\"[[:space:]]*=[[:space:]]*[A-Za-z]+" \
+    | grep -oE '[A-Za-z]+$' | head -1; }
+  batt_soc=$(_batt_int "StateOfCharge")
+  batt_current=$(_batt_int "CurrentCapacity")
+  batt_max=$(_batt_int "MaxCapacity")
+  is_charging=$(_batt_str "IsCharging")
+  ext_conn=$(_batt_str "ExternalConnected")
 
-  if [ -n "${batt_max:-}" ] && [ "${batt_max:-0}" -gt 0 ]; then
+  if [ -n "${batt_soc:-}" ] && [ "${batt_soc:-0}" -gt 0 ]; then
+    batt_pct="$batt_soc"
+  elif [ -n "${batt_max:-}" ] && [ "${batt_max:-0}" -gt 0 ]; then
     batt_pct=$(awk -v c="${batt_current:-0}" -v m="$batt_max" \
       'BEGIN{printf "%.0f", (c/m)*100}')
+  else
+    batt_pct=""
+  fi
+  if [ -n "${batt_pct:-}" ]; then
     # Only alert if on battery (not charging, not plugged in)
     if [ "${is_charging:-}" != "Yes" ] && [ "${is_charging:-}" != "1" ] \
        && [ "${ext_conn:-}" != "Yes" ] && [ "${ext_conn:-}" != "1" ]; then
@@ -105,6 +135,7 @@ if [ -n "$BATTERY_RAW" ]; then
         if debounce_check "$KEY"; then
           send_notification "🔋 Battery Low" \
             "${batt_pct}% remaining. Plug in soon."
+          log_event "battery_low" "${batt_pct}% remaining"
           debounce_record "$KEY"
         fi
       fi
@@ -123,27 +154,37 @@ while IFS= read -r proc_line; do
     if debounce_check "$KEY"; then
       send_notification "🐘 Memory Hog: ${proc_cmd}" \
         "${proc_mb} MB used. Fix: killall \"${proc_cmd}\""
+      log_event "mem_hog" "${proc_cmd} ${proc_mb}MB"
       debounce_record "$KEY"
     fi
   fi
 done < <(ps -axco "pid,pcpu,rss,comm" 2>/dev/null | awk 'NR>1' | sort -rk3 | head -20)
 
-# ── [6] Heavy WebKit tab > 800 MB ────────────────────────────────────────────
-while IFS= read -r wk_line; do
-  wk_pid=$(echo    "$wk_line" | awk '{print $1}')
-  wk_rss_kb=$(echo "$wk_line" | awk '{print $3+0}')
-  wk_mb=$(( wk_rss_kb / 1024 ))
+# ── [6] Heavy WebKit tabs > 800 MB (rolled up) ───────────────────────────────
+# One debounce key for all heavy tabs: tab processes respawn with new PIDs, so
+# per-PID keys re-alerted on every respawn and made this the noisiest alert.
+HEAVY_TAB_STATS=$(ps -axco "pid,pcpu,rss,comm" 2>/dev/null \
+  | awk 'NR>1 && ($4 ~ /WebContent/ || $4 ~ /WebKit\.WebContent/) && $3 > 819200 {
+      n++; total+=$3; if($3>max)max=$3
+    } END{if(n>0) printf "%d %d %d", n, int(total/1024), int(max/1024)}')
 
-  if [ "$wk_rss_kb" -gt 819200 ]; then  # 800 MB in KB
-    KEY="webkit_${wk_pid}"
-    if debounce_check "$KEY"; then
+if [ -n "${HEAVY_TAB_STATS:-}" ]; then
+  HEAVY_TAB_COUNT=$(echo "$HEAVY_TAB_STATS" | awk '{print $1}')
+  HEAVY_TAB_TOTAL=$(echo "$HEAVY_TAB_STATS" | awk '{print $2}')
+  HEAVY_TAB_MAX=$(echo   "$HEAVY_TAB_STATS" | awk '{print $3}')
+  KEY="webkit_heavy"
+  if debounce_check "$KEY"; then
+    if [ "$HEAVY_TAB_COUNT" -eq 1 ]; then
       send_notification "🌐 Heavy Browser Tab" \
-        "A browser tab is using ${wk_mb} MB (PID ${wk_pid}). Close some tabs."
-      debounce_record "$KEY"
+        "A browser tab is using ${HEAVY_TAB_MAX} MB. Close some tabs."
+    else
+      send_notification "🌐 Heavy Browser Tabs" \
+        "${HEAVY_TAB_COUNT} tabs over 800 MB (${HEAVY_TAB_TOTAL} MB total). Close some tabs."
     fi
+    log_event "heavy_tabs" "${HEAVY_TAB_COUNT} tabs ${HEAVY_TAB_TOTAL}MB total"
+    debounce_record "$KEY"
   fi
-done < <(ps -axco "pid,pcpu,rss,comm" 2>/dev/null \
-  | awk 'NR>1 && ($4 ~ /WebContent/ || $4 ~ /WebKit\.WebContent/) && $3 > 819200')
+fi
 
 # ── Clean up debounce state older than 24 hours ───────────────────────────────
 CUTOFF_24H=$(( $(now_epoch) - 86400 ))

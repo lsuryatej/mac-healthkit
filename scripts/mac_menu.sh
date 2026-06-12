@@ -117,6 +117,37 @@ run_weekly() {
   sep
 }
 
+# ── Run doctor ────────────────────────────────────────────────────────────────
+run_doctor() {
+  echo ""
+  sep
+  bash "${SCRIPT_DIR}/mac_doctor.sh" || true
+  sep
+}
+
+# ── View latest auto-generated report ────────────────────────────────────────
+run_latest_report() {
+  local latest
+  latest=$(ls -1t "$HOME/.mac-healthkit/reports"/weekly_*.txt 2>/dev/null | head -1 || true)
+  echo ""
+  sep
+  if [ -n "${latest:-}" ]; then
+    printf "  ${DGRAY}%s${RESET}\n\n" "$latest"
+    cat "$latest"
+  else
+    printf "  ${YELLOW}No auto-generated report yet.${RESET} The first one arrives Sunday at 7 pm.\n"
+    printf "  ${BWHITE}1${RESET}  Generate one now\n"
+    printf "  ${BWHITE}0${RESET}  Back\n"
+    local g; g=$(ask "▶")
+    if [ "${g}" = "1" ]; then
+      printf "  ${DGRAY}Generating (takes ~30s, includes a disk scan)...${RESET}\n"
+      bash "${SCRIPT_DIR}/mac_report_gen.sh" || true
+      printf "  ${BGREEN}✓ Done — the report should have opened.${RESET}\n"
+    fi
+  fi
+  sep
+}
+
 # ── Run disk diff ─────────────────────────────────────────────────────────────
 run_disk() {
   echo ""
@@ -281,9 +312,11 @@ main_menu() {
     sep
     echo ""
     printf "  ${BWHITE}1${RESET}  Health check            ${DGRAY}full diagnostic snapshot${RESET}\n"
-    printf "  ${BWHITE}2${RESET}  Weekly trend report     ${DGRAY}read from your log history${RESET}\n"
+    printf "  ${BWHITE}2${RESET}  Weekly trend report     ${DGRAY}last 7 days from your log${RESET}\n"
     printf "  ${BWHITE}3${RESET}  Disk growth check       ${DGRAY}what's eating ~/Library space${RESET}\n"
     printf "  ${BWHITE}4${RESET}  Quick fixes             ${DGRAY}safe commands to try now${RESET}\n"
+    printf "  ${BWHITE}5${RESET}  Latest Sunday report    ${DGRAY}the auto-generated weekly file${RESET}\n"
+    printf "  ${BWHITE}6${RESET}  Doctor                  ${DGRAY}is the pipeline itself healthy?${RESET}\n"
     printf "  ${BWHITE}Q${RESET}  Quit\n"
 
     local choice; choice=$(ask "▶")
@@ -292,6 +325,8 @@ main_menu() {
       2) run_weekly ;;
       3) run_disk ;;
       4) quick_fixes_menu ;;
+      5) run_latest_report ;;
+      6) run_doctor ;;
       q|Q) echo ""; exit 0 ;;
       *) printf "  ${YELLOW}Type a number from the list above.${RESET}\n" ;;
     esac

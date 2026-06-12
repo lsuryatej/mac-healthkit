@@ -5,7 +5,21 @@
 set -euo pipefail
 trap '' PIPE
 
-LOG_FILE="${1:-$HOME/.mac-healthkit/logs/health.csv}"
+# ── Arguments ─────────────────────────────────────────────────────────────────
+# mac_weekly_report.sh [--days N | --all] [logfile]
+# Default window is the last 7 days — a weekly report should report on a week.
+DAYS=7
+LOG_FILE=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --days)   DAYS="$2"; shift 2 ;;
+    --days=*) DAYS="${1#*=}"; shift ;;
+    --all)    DAYS=0; shift ;;
+    *)        LOG_FILE="$1"; shift ;;
+  esac
+done
+LOG_FILE="${LOG_FILE:-$HOME/.mac-healthkit/logs/health.csv}"
+EVENTS_FILE="$HOME/.mac-healthkit/logs/events.csv"
 TERM_WIDTH=$(tput cols 2>/dev/null || echo 80)
 
 # ── Colour palette (matches mac_check.sh) ────────────────────────────────────
@@ -60,18 +74,38 @@ if [ ! -f "$LOG_FILE" ]; then
   exit 1
 fi
 
+# ── Window filter ─────────────────────────────────────────────────────────────
+# Pre-filter once into a temp file so every section below reads the window,
+# not all of history. ORIG_LOG_FILE is kept for display.
+ORIG_LOG_FILE="$LOG_FILE"
+CUTOFF=""
+WINDOW_LABEL="all history"
+if [ "${DAYS:-0}" -gt 0 ]; then
+  CUTOFF=$(date -v-"${DAYS}"d '+%Y-%m-%d %H:%M:%S')
+  WINDOW_LABEL="last ${DAYS} days"
+  _FILTERED=$(mktemp /tmp/mhk_report.XXXXXX)
+  trap 'rm -f "${_FILTERED:-}"' EXIT
+  awk -F',' -v c="$CUTOFF" \
+    'NR==1{print; next} {ts=$1; gsub(/"/,"",ts); if(ts>=c) print}' \
+    "$LOG_FILE" > "$_FILTERED"
+  LOG_FILE="$_FILTERED"
+fi
+
 TOTAL_ROWS=$(awk 'NR>1' "$LOG_FILE" | wc -l | tr -d ' ')
 if [ "${TOTAL_ROWS:-0}" -lt 2 ]; then
   echo ""
-  printf "  ${YELLOW}Not enough data yet (${TOTAL_ROWS} rows).${RESET}\n"
-  printf "  ${DGRAY}The logger runs every 5 minutes. Check back in a little while.${RESET}\n\n"
+  printf "  ${YELLOW}Not enough data in the ${WINDOW_LABEL} window (${TOTAL_ROWS} rows).${RESET}\n"
+  printf "  ${DGRAY}The logger runs every 5 minutes. Try --all for full history.${RESET}\n\n"
   exit 0
 fi
 
 # ── Schema detection ──────────────────────────────────────────────────────────
-HEADER=$(head -1 "$LOG_FILE")
-COL_COUNT=$(echo "$HEADER" | awk -F',' '{print NF}')
+# Detect from the most recent data row, not the header: the logger only writes
+# a header when the file is new, so a file that lived through a logger upgrade
+# has a stale header on top of new-schema rows.
+COL_COUNT=$(tail -1 "$LOG_FILE" | awk -F',' '{print NF}')
 HAS_NEW_COLS=false; [ "$COL_COUNT" -ge 17 ] && HAS_NEW_COLS=true
+HAS_V3=false;       [ "$COL_COUNT" -ge 21 ] && HAS_V3=true
 
 # ── Date range ────────────────────────────────────────────────────────────────
 FIRST_DATE=$(awk -F',' 'NR==2{gsub(/"/, "", $1); print $1}' "$LOG_FILE")
@@ -99,10 +133,11 @@ awk -v w="$_box_w" 'BEGIN{printf "╰"; for(i=0;i<w;i++) printf "─"; print "�
 printf "${RESET}\n"
 
 echo ""
-kv "Log file"    "${LOG_FILE}"
+kv "Log file"    "${ORIG_LOG_FILE}"
+kv "Window"      "${WINDOW_LABEL}"
 kv "Rows"        "${TOTAL_ROWS}"
 kv "Span"        "${_span_label}  (${FIRST_DATE}  →  ${LAST_DATE})"
-kv "Schema"      "${COL_COUNT}-column $(${HAS_NEW_COLS} && echo "v2" || echo "v1 — run logger to upgrade")"
+kv "Schema"      "${COL_COUNT}-column $([ "$COL_COUNT" -ge 21 ] && echo v3 || (${HAS_NEW_COLS} && echo v2 || echo v1))"
 
 # ── Load average ─────────────────────────────────────────────────────────────
 section "CPU Load" "1-minute average"
@@ -195,7 +230,7 @@ awk -F',' 'NR>1 {
   total++
 } END {
   for (p in count) print count[p], p
-}' "$LOG_FILE" | sort -rn | head -6 | awk -v total="$TOTAL_ROWS" '{
+}' "$LOG_FILE" | sort -rn | awk -v total="$TOTAL_ROWS" 'NR<=6{
   pct=($1+0>0 && total+0>0)?($1/total*100):0
   bar_w=20
   filled=int(pct*bar_w/100); if(filled>bar_w)filled=bar_w
@@ -213,7 +248,7 @@ awk -F',' 'NR>1 {
   gsub(/"/, "", $1); gsub(/"/, "", $11)
   mem=$12+0
   if(mem>0) printf "%06d %s %s\n", mem, $1, $11
-}' "$LOG_FILE" | sort -rn | head -5 | awk '{
+}' "$LOG_FILE" | sort -rn | awk 'NR<=5{
   mem=$1+0
   c=(mem>3000)?"\033[0;31m":(mem>800)?"\033[0;33m":"\033[0;32m"
   printf "  %s%5d MB\033[0m  \033[2;37m%s %s\033[0m  process: \033[1;37m%s\033[0m\n",c,mem,$2,$3,$4
@@ -256,7 +291,9 @@ fi
 
 # ── Battery health ───────────────────────────────────────────────────────────
 if $HAS_NEW_COLS; then
-  BATT_DATA=$(awk -F',' 'NR>1 && $16!="N/A" && $16+0>0 {print $16+0}' "$LOG_FILE" || true)
+  # Only accept plausible health values (50–100%). Rows logged before the
+  # unit-mismatch fix carry garbage like 1.6 — never average those in.
+  BATT_DATA=$(awk -F',' 'NR>1 && $16!="N/A" && $16+0>=50 && $16+0<=100 {print $16+0}' "$LOG_FILE" || true)
   if [ -n "${BATT_DATA:-}" ]; then
     section "Battery Health" "over log period"
     echo "$BATT_DATA" | awk '
@@ -271,9 +308,85 @@ if $HAS_NEW_COLS; then
   fi
 fi
 
+# ── Disk free (schema v3) ────────────────────────────────────────────────────
+if $HAS_V3; then
+  section "Disk Free Space" "volume holding your home folder"
+  awk -F',' 'NR>1 && NF>=21 && $18+0>0 {
+    ts=$1; gsub(/"/,"",ts)
+    v=$18+0
+    if(first==0){first=v; fts=ts}
+    last=v; lts=ts
+    if(min==0||v<min) min=v
+    n++
+  } END {
+    if(n<2) { print "  \033[2;37mNot enough disk data yet — new in schema v3, accumulating now.\033[0m"; exit }
+    delta=last-first
+    c=(last<20)?"\033[0;31m":(last<50)?"\033[0;33m":"\033[0;32m"
+    dc=(delta<-5)?"\033[0;31m":(delta<0)?"\033[0;33m":"\033[0;32m"
+    printf "  \033[2;37mNow free\033[0m  %s%.1f GB\033[0m        \033[2;37mChange this period\033[0m  %s%+.1f GB\033[0m        \033[2;37mLowest\033[0m  %.1f GB\n", c, last, dc, delta, min
+    if(last<20)      printf "  \033[0;31m✕\033[0m  Under 20 GB free — macOS gets unstable when the disk is nearly full.\n"
+    else if(delta<-5) printf "  \033[0;33m▲\033[0m  Disk shrank %.1f GB this period — run the disk growth check.\n", -delta
+  }' "$LOG_FILE"
+fi
+
+# ── Incidents (from the background watcher) ──────────────────────────────────
+if [ -f "$EVENTS_FILE" ]; then
+  section "Incidents" "alerts fired by the background watcher"
+  awk -F',' -v c="$CUTOFF" 'NR>1 {
+    ts=$1; gsub(/"/,"",ts)
+    if(c!="" && ts<c) next
+    type=$2; detail=$3; gsub(/"/,"",detail)
+    n[type]++; tot++
+    last_ts[type]=substr(ts,1,16); last_d[type]=detail
+  } END {
+    if(tot==0){ print "  \033[0;32m●\033[0m  No alerts fired in this period — nothing crossed a threshold."; exit }
+    label["load_high"]="High CPU load"
+    label["mem_low"]="Low memory"
+    label["thermal"]="Thermal throttling"
+    label["battery_low"]="Battery low"
+    label["mem_hog"]="Memory hog"
+    label["heavy_tabs"]="Heavy browser tabs"
+    for(t in n){
+      l=(t in label)?label[t]:t
+      c2=(n[t]>5)?"\033[0;31m":(n[t]>2)?"\033[0;33m":"\033[1;37m"
+      printf "  %s%2d×\033[0m  %-22s  \033[2;37mlast: %s  (%s)\033[0m\n", c2, n[t], l, last_ts[t], last_d[t]
+    }
+  }' "$EVENTS_FILE"
+fi
+
+# ── Overnight activity ────────────────────────────────────────────────────────
+# Reconstructed from sampling times: the logger only writes rows while the Mac
+# is awake, so samples between midnight and 06:00 mean it wasn't sleeping.
+section "Overnight Activity" "midnight–6am, reconstructed from sample times"
+awk -F',' 'NR>1 {
+  ts=$1; gsub(/"/,"",ts)
+  d=substr(ts,1,10); h=substr(ts,12,2)+0
+  dates[d]=1
+  if(h<6){
+    night[d]++
+    p=$9; gsub(/"/,"",p)
+    pc[p]++
+  }
+} END {
+  total=0; for(d in dates) total++
+  awake=0; for(d in night) if(night[d]>=6) awake++   # ≥6 samples = ≥30 min awake
+  if(total==0) exit
+  best=""; bn=0; for(p in pc) if(pc[p]>bn){bn=pc[p]; best=p}
+  c=(awake>total*0.5)?"\033[0;33m":"\033[0;32m"
+  printf "  %sAwake past midnight on %d of %d nights\033[0m", c, awake, total
+  if(best!=""){
+    printf "  \033[2;37m·  most active overnight process: %s\033[0m", best
+    if(best ~ /coreaudiod|Brave|Safari|WebContent|Music|Spotify|VLC|IINA|TV/)
+      printf "\n  \033[2;37m   (looks like media playback — a video or music left running at bedtime)\033[0m"
+  }
+  printf "\n"
+  if(awake>total*0.5)
+    printf "  \033[2;37m   Plugged in this is harmless, but the Mac never rests — close the player or set\033[0m\n  \033[2;37m   a sleep timer if it is unintentional.\033[0m\n"
+}' "$LOG_FILE"
+
 # ── Summary ───────────────────────────────────────────────────────────────────
 echo ""
 hrule
 echo ""
-printf "  ${DGRAY}Live snapshot: bash scripts/mac_check.sh   Disk growth: bash scripts/mac_disk_diff.sh${RESET}\n"
+printf "  ${DGRAY}Live snapshot: bash scripts/mac_check.sh   Disk growth: bash scripts/mac_disk_diff.sh   Full history: --all${RESET}\n"
 echo ""

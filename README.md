@@ -52,12 +52,14 @@ After a day or two, run `mhk` again and choose **Weekly trend report** from the 
 
 ## What it does
 
+- **Automatic Sunday report** — every Sunday at 7 pm a full weekly report generates itself, notifies you, and opens on screen. Zero clicks.
 - **On-demand health check** — CPU load, memory pressure, swap, GPU, thermal, battery, top processes, known app culprits, and suggested fixes in one report
 - **Three output modes** — raw engineer data, plain English, or Girly Pop 🎀 (creative-tool-aware, zero jargon)
-- **Background logger** — silently appends one CSV row every 5 minutes via launchd
-- **Weekly trend report** — reads that log and shows how your Mac has been behaving over time
-- **Disk growth check** — diffs `~/Library` against last week, flags what's eating space, suggests fix commands
-- **Native notifications** — alerts on threshold breaches without any notification library or menu bar app
+- **Background logger** — silently appends one CSV row every 5 minutes via launchd (load, memory, swap, GPU, thermal, battery health and cycles, disk free, power source, memory-pressure level)
+- **Weekly trend report** — last 7 days by default (`--all` for full history), including incidents fired by the watcher and overnight-activity detection ("awake 6 of 8 nights — looks like media playback")
+- **Disk growth check** — auto-snapshots `~/Library` weekly, diffs against the last snapshot, flags what's eating space, suggests fix commands
+- **Native notifications** — alerts on threshold breaches without any notification library or menu bar app; every alert is also logged to an incidents file
+- **Doctor** — self-check that verifies the agents are loaded, the log is fresh, and the data is clean (runs automatically inside every Sunday report)
 - **Interactive menu** — a guided questionnaire so you don't have to memorise any flags
 
 ---
@@ -82,10 +84,10 @@ bash install/install.sh
 
 The installer:
 - Makes all scripts executable
-- Installs the `mhk` command to `/usr/local/bin/` so you can run it from anywhere
-- Copies two launchd plists to `~/Library/LaunchAgents/`
-- Loads the background logger (every 5 min) and watcher (every 10 min)
-- Creates `~/.mac-healthkit/logs/` and `~/.mac-healthkit/snapshots/`
+- Installs the `mhk` command to `/usr/local/bin/` so you can run it from anywhere (falls back to printing a sudo one-liner if that directory needs admin rights)
+- Copies three launchd plists to `~/Library/LaunchAgents/`
+- Loads the background logger (every 5 min), watcher (every 10 min), and weekly report generator (Sundays 7 pm)
+- Creates `~/.mac-healthkit/logs/`, `~/.mac-healthkit/snapshots/`, and `~/.mac-healthkit/reports/`
 
 ---
 
@@ -182,16 +184,27 @@ Before running, the toolkit reads your current setup and adjusts thresholds acco
 
 ---
 
-## Background logger + weekly report
+## Background logger + automatic weekly report
 
 ```
 launchd (every 5 min)
   └─▶ mac_logger.sh
-        └─▶ appends one row to ~/.mac-healthkit/logs/health.csv
+        ├─▶ appends one row to ~/.mac-healthkit/logs/health.csv
+        └─▶ takes a ~/Library disk snapshot once a week
+
+launchd (every 10 min)
+  └─▶ mac_watch.sh
+        ├─▶ macOS notification on threshold breach
+        └─▶ appends the incident to ~/.mac-healthkit/logs/events.csv
+
+launchd (Sundays 19:00)
+  └─▶ mac_report_gen.sh
+        ├─▶ doctor self-check + 7-day trends + disk growth diff
+        ├─▶ saves ~/.mac-healthkit/reports/weekly_YYYY-MM-DD.txt (keeps 12)
+        └─▶ notifies you and opens the report
 
 You (any time)
-  └─▶ mac_weekly_report.sh
-        └─▶ reads health.csv → trend analysis
+  └─▶ mhk  →  live check, trends, disk diff, doctor, latest report
 ```
 
 ![Weekly trend report](docs/screenshots/weekly-1.png)
@@ -201,9 +214,14 @@ The weekly report shows:
 - Memory pressure distribution (% of time healthy / warning / critical)
 - Top CPU offenders by frequency
 - Worst memory events with timestamps
-- Swap event count, GPU and thermal history (if logged)
+- Swap usage, GPU, thermal, and battery health history
+- Disk free space trend
+- Incidents — every alert the watcher fired, counted by type
+- Overnight activity — nights the Mac stayed awake past midnight, and which process kept it busy (catches the "fell asleep to YouTube" pattern)
 
-Log rotation kicks in at 50 MB — `health.csv` is moved to `health.csv.1` and a fresh file starts.
+If the Mac is asleep at report time, launchd generates it on next wake. Set `auto_open=0` in `~/.mac-healthkit/config` to get just the notification without the report popping open.
+
+Log rotation kicks in at 50 MB — `health.csv` is moved to `health.csv.1` and a fresh file starts. The logger also self-heals the CSV header after schema upgrades, so reports never silently lose sections.
 
 ---
 
@@ -215,10 +233,12 @@ Log rotation kicks in at 50 MB — `health.csv` is moved to `health.csv.1` and a
 |---|---|
 | Load avg (1m) > 6 | Top process name |
 | Free memory < 15% | Top memory process |
+| Thermal throttling | Level + top CPU process |
+| Battery < 10% (on battery) | Charge remaining |
 | Any process > 3 GB RAM | Process name + kill command |
-| Any WebKit tab > 800 MB | PID |
+| WebKit tabs > 800 MB | One rolled-up alert: tab count + total MB |
 
-The same alert won't fire again for 30 minutes (debounced via `~/.mac-healthkit/watch_state.txt`).
+The same alert won't fire again for 30 minutes (debounced via `~/.mac-healthkit/watch_state.txt`), and every fired alert is recorded in `~/.mac-healthkit/logs/events.csv` so the weekly report can show an incident history.
 
 ---
 
@@ -263,9 +283,11 @@ rm -rf ~/.mac-healthkit
 mac-healthkit/
 ├── scripts/
 │   ├── mac_check.sh          # on-demand health diagnostic
-│   ├── mac_logger.sh         # background CSV logger (runs via launchd)
-│   ├── mac_watch.sh          # threshold watcher + notifications (runs via launchd)
-│   ├── mac_weekly_report.sh  # trend report from logged data
+│   ├── mac_logger.sh         # background CSV logger + weekly disk snapshot (launchd)
+│   ├── mac_watch.sh          # threshold watcher + notifications + incident log (launchd)
+│   ├── mac_weekly_report.sh  # trend report (last 7 days by default, --all for history)
+│   ├── mac_report_gen.sh     # Sunday auto-report: doctor + trends + disk diff (launchd)
+│   ├── mac_doctor.sh         # pipeline self-check
 │   ├── mac_disk_diff.sh      # ~/Library growth diff
 │   └── mac_menu.sh           # interactive menu
 ├── personas/
@@ -275,7 +297,8 @@ mac-healthkit/
 └── install/
     ├── install.sh
     ├── com.machealthkit.logger.plist
-    └── com.machealthkit.watch.plist
+    ├── com.machealthkit.watch.plist
+    └── com.machealthkit.report.plist
 ```
 
 ---

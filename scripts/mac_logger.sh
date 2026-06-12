@@ -21,10 +21,21 @@ if [ -f "$LOG_FILE" ]; then
   fi
 fi
 
-# ── Write CSV header if file is new ───────────────────────────────────────────
+# ── Write CSV header if file is new; self-heal a stale one ───────────────────
+# Schema v3 (21 columns). Columns are only ever appended, so old rows stay
+# readable — reports detect schema per-row by field count.
+CSV_HEADER="timestamp,load_1m,load_5m,load_15m,mem_free_pct,swap_used_mb,swap_out_total,compressed_pages,top_cpu_proc,top_cpu_pct,top_mem_proc,top_mem_mb,gpu_util_pct,thermal_level,battery_pct,battery_health_pct,cpu_power_mw,disk_free_gb,power_source,mem_pressure_level,battery_cycle_count"
 if [ ! -f "$LOG_FILE" ]; then
-  echo "timestamp,load_1m,load_5m,load_15m,mem_free_pct,swap_used_mb,swap_out_total,compressed_pages,top_cpu_proc,top_cpu_pct,top_mem_proc,top_mem_mb,gpu_util_pct,thermal_level,battery_pct,battery_health_pct,cpu_power_mw" \
-    > "$LOG_FILE"
+  echo "$CSV_HEADER" > "$LOG_FILE"
+else
+  # The logger once shipped an upgrade that widened rows but never rewrote the
+  # header, which silently disabled report sections for months. Never again:
+  # if line 1 is a header and doesn't match the current schema, rewrite it.
+  _first_line=$(head -1 "$LOG_FILE")
+  if [ "${_first_line:0:9}" = "timestamp" ] && [ "$_first_line" != "$CSV_HEADER" ]; then
+    _tmp_hdr=$(mktemp /tmp/mhk_hdr.XXXXXX)
+    { echo "$CSV_HEADER"; tail -n +2 "$LOG_FILE"; } > "$_tmp_hdr" && mv "$_tmp_hdr" "$LOG_FILE"
+  fi
 fi
 
 # ── Timestamp ─────────────────────────────────────────────────────────────────
@@ -74,8 +85,11 @@ TOP_MEM_MB=$(echo "$TOP_MEM_LINE" | awk '{printf "%.0f", $3/1024}')
 TOP_MEM_CMD=$(echo "$TOP_MEM_LINE" | awk '{print $4}')
 
 # ── GPU utilization (ioreg, no root) ─────────────────────────────────────────
+# ioreg packs all properties onto one line on Apple Silicon, so awk $NF grabs
+# the trailing dictionary instead of the value. Extract the exact key=number.
 gpu_util_pct=$(ioreg -r -c IOAccelerator 2>/dev/null \
-  | awk '/Device Utilization %/{print $NF; exit}')
+  | grep -oE '"Device Utilization %"[[:space:]]*=[[:space:]]*[0-9]+' \
+  | grep -oE '[0-9]+$' | head -1)
 : "${gpu_util_pct:=N/A}"
 
 # ── Thermal level (no root) ───────────────────────────────────────────────────
@@ -86,16 +100,35 @@ BATTERY_RAW=$(ioreg -r -c AppleSmartBattery -n AppleSmartBattery 2>/dev/null || 
 if [ -n "$BATTERY_RAW" ]; then
   _batt_int() { echo "$BATTERY_RAW" \
     | grep -oE "\"${1}\"[[:space:]]*=[[:space:]]*[0-9]+" | grep -oE '[0-9]+$' | head -1; }
+  batt_cycles=$(_batt_int "CycleCount")
+  batt_soc=$(_batt_int "StateOfCharge")
   batt_current=$(_batt_int "CurrentCapacity")
   batt_max=$(_batt_int "MaxCapacity")
+  batt_nominal=$(_batt_int "NominalChargeCapacity")
+  batt_raw_max=$(_batt_int "AppleRawMaxCapacity")
   batt_design=$(_batt_int "DesignCapacity")
-  if [ -n "${batt_max:-}" ] && [ "${batt_max:-0}" -gt 0 ]; then
+
+  # Charge %: StateOfCharge is a direct percentage on Apple Silicon
+  if [ -n "${batt_soc:-}" ] && [ "${batt_soc:-0}" -gt 0 ]; then
+    battery_pct="$batt_soc"
+  elif [ -n "${batt_max:-}" ] && [ "${batt_max:-0}" -gt 0 ]; then
     battery_pct=$(awk -v c="${batt_current:-0}" -v m="$batt_max" \
       'BEGIN{printf "%.0f", (c/m)*100}')
-    battery_health_pct=$(awk -v m="$batt_max" -v d="${batt_design:-1}" \
+  else
+    battery_pct="N/A"
+  fi
+
+  # Health %: MaxCapacity is normalised to 100 on Apple Silicon while
+  # DesignCapacity is mAh — dividing them produces garbage. Use the mAh keys:
+  # NominalChargeCapacity (what macOS Settings reports), falling back to
+  # AppleRawMaxCapacity. Both sides must be > 100 (i.e. actually in mAh).
+  _batt_cap="${batt_nominal:-0}"
+  [ "${_batt_cap:-0}" -le 100 ] && _batt_cap="${batt_raw_max:-0}"
+  if [ "${_batt_cap:-0}" -gt 100 ] && [ "${batt_design:-0}" -gt 100 ]; then
+    battery_health_pct=$(awk -v m="$_batt_cap" -v d="$batt_design" \
       'BEGIN{printf "%.1f", (m/d)*100}')
   else
-    battery_pct="N/A"; battery_health_pct="N/A"
+    battery_health_pct="N/A"
   fi
 else
   battery_pct="N/A"; battery_health_pct="N/A"
@@ -104,8 +137,24 @@ fi
 # ── CPU power (skip silently — requires sudo) ─────────────────────────────────
 cpu_power_mw="N/A"
 
-# ── Append CSV row ────────────────────────────────────────────────────────────
-printf '"%s",%s,%s,%s,%s,%s,%s,%s,"%s",%s,"%s",%s,%s,%s,%s,%s,%s\n' \
+# ── Disk free (GB on the volume holding $HOME) ───────────────────────────────
+disk_free_gb=$(df -k "$HOME" 2>/dev/null | awk 'NR==2{printf "%.1f", $4/1048576}')
+: "${disk_free_gb:=N/A}"
+
+# ── Power source ──────────────────────────────────────────────────────────────
+if pmset -g ps 2>/dev/null | head -1 | grep -q "AC Power"; then
+  power_source="ac"
+else
+  power_source="battery"
+fi
+
+# ── Memory pressure level (1=normal, 2=warn, 4=critical) ─────────────────────
+# The signal Activity Monitor's pressure graph uses — far more honest than
+# free-% (which stayed >30% through a 40 GB swap event).
+mem_pressure_level=$(sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null || echo "N/A")
+
+# ── Append CSV row (schema v3, 21 columns) ────────────────────────────────────
+printf '"%s",%s,%s,%s,%s,%s,%s,%s,"%s",%s,"%s",%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
   "$TIMESTAMP" \
   "${LOAD_1M:-0}" \
   "${LOAD_5M:-0}" \
@@ -123,4 +172,26 @@ printf '"%s",%s,%s,%s,%s,%s,%s,%s,"%s",%s,"%s",%s,%s,%s,%s,%s,%s\n' \
   "${battery_pct}" \
   "${battery_health_pct}" \
   "${cpu_power_mw}" \
+  "${disk_free_gb}" \
+  "${power_source}" \
+  "${mem_pressure_level}" \
+  "${batt_cycles:-N/A}" \
   >> "$LOG_FILE"
+
+# ── Weekly disk snapshot (automatic) ──────────────────────────────────────────
+# mac_disk_diff.sh needs at least two snapshots to be useful, but it only runs
+# when invoked by hand. Take one snapshot per week here so the diff always has
+# fresh data. Runs inline (launchd kills backgrounded children on exit) but
+# niced, and only once every 7 days.
+SNAP_DIR="$HOME/.mac-healthkit/snapshots"
+mkdir -p "$SNAP_DIR"
+_latest_snap=$(ls -1t "$SNAP_DIR"/disk_*.txt 2>/dev/null | head -1 || true)
+_snap_age_days=999
+if [ -n "${_latest_snap:-}" ]; then
+  _snap_mtime=$(stat -f%m "$_latest_snap" 2>/dev/null || echo 0)
+  _snap_age_days=$(( ( $(date '+%s') - _snap_mtime ) / 86400 ))
+fi
+if [ "$_snap_age_days" -ge 7 ]; then
+  nice -n 19 du -sh "$HOME/Library"/*/ 2>/dev/null | sort -rh \
+    > "$SNAP_DIR/disk_$(date '+%Y-%m-%d').txt" || true
+fi
