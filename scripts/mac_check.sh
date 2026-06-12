@@ -217,6 +217,8 @@ if [ -n "$BATTERY_RAW" ]; then
   _des=$(_batt_int "DesignCapacity")
   _soc=$(_batt_int "StateOfCharge")   # reliable % on Apple Silicon
   _max=$(_batt_int "MaxCapacity")
+  _nom=$(_batt_int "NominalChargeCapacity")  # mAh — what macOS Settings uses for health
+  _rawmax=$(_batt_int "AppleRawMaxCapacity") # mAh fallback
   _cur=$(_batt_int "CurrentCapacity")
   _chg=$(_batt_str "IsCharging")
   _ext=$(_batt_str "ExternalConnected")
@@ -239,10 +241,14 @@ if [ -n "$BATTERY_RAW" ]; then
       CHARGE_PCT=$(awk -v c="${_cur:-0}" -v m="$_max" 'BEGIN{printf "%.0f",(c/m)*100}')
     fi
 
-    # Health %: only meaningful if MaxCapacity and DesignCapacity are in same unit (mAh).
-    # If MaxCapacity <= 100 and DesignCapacity > 100, they're in different units — skip.
-    if [ -n "${_des:-}" ] && [ "${_des:-0}" -gt 100 ] && [ "${_max:-0}" -gt 100 ]; then
-      HEALTH_PCT=$(awk -v m="$_max" -v d="$_des" 'BEGIN{printf "%.0f",(m/d)*100}')
+    # Health %: both sides must be in mAh. MaxCapacity is normalised to 100 on
+    # Apple Silicon, so prefer NominalChargeCapacity (matches macOS Settings),
+    # then AppleRawMaxCapacity, then MaxCapacity only if it's actually in mAh.
+    _cap="${_nom:-0}"
+    [ "${_cap:-0}" -le 100 ] && _cap="${_rawmax:-0}"
+    [ "${_cap:-0}" -le 100 ] && _cap="${_max:-0}"
+    if [ -n "${_des:-}" ] && [ "${_des:-0}" -gt 100 ] && [ "${_cap:-0}" -gt 100 ]; then
+      HEALTH_PCT=$(awk -v m="$_cap" -v d="$_des" 'BEGIN{printf "%.0f",(m/d)*100}')
     else
       HEALTH_PCT="N/A"
     fi

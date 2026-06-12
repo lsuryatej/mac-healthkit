@@ -48,7 +48,10 @@ echo ""
 parse_snapshot() {
   local file="$1"
   awk '{
-    size=$1; path=$2
+    size=$1
+    # path = everything after the size column (paths may contain spaces,
+    # e.g. "Application Support" — $2 alone would truncate and collide)
+    path=$0; sub(/^[^[:space:]]+[[:space:]]+/, "", path)
     # strip trailing slash
     sub(/\/$/, "", path)
     # convert to KB for numeric comparison
@@ -147,5 +150,6 @@ fi
 
 # ── Top 10 current sizes ──────────────────────────────────────────────────────
 echo -e "${BOLD}Current top 10 ~/Library directories by size:${RESET}"
-head -10 "$SNAP_TODAY" | awk '{printf "  %-8s  %s\n", $1, $2}'
+# Paths can contain spaces (e.g. "Application Support") — print everything after $1
+head -10 "$SNAP_TODAY" | awk '{size=$1; $1=""; sub(/^ +/,""); printf "  %-8s  %s\n", size, $0}'
 echo ""
