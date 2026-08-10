@@ -106,12 +106,12 @@ BATTERY_RAW=$(ioreg -r -c AppleSmartBattery -n AppleSmartBattery 2>/dev/null || 
 if [ -n "$BATTERY_RAW" ]; then
   # ioreg packs all battery properties onto one line on Apple Silicon, so
   # awk $NF returns the whole trailing dictionary. Extract exact key=value.
-  _batt_int() { echo "$BATTERY_RAW" \
+  _batt_int() { ( echo "$BATTERY_RAW" \
     | grep -oE "\"${1}\"[[:space:]]*=[[:space:]]*[0-9]+" \
-    | grep -oE '[0-9]+$' | head -1; }
-  _batt_str() { echo "$BATTERY_RAW" \
+    | grep -oE '[0-9]+$' | head -1 ) || true; }
+  _batt_str() { ( echo "$BATTERY_RAW" \
     | grep -oE "\"${1}\"[[:space:]]*=[[:space:]]*[A-Za-z]+" \
-    | grep -oE '[A-Za-z]+$' | head -1; }
+    | grep -oE '[A-Za-z]+$' | head -1 ) || true; }
   batt_soc=$(_batt_int "StateOfCharge")
   batt_current=$(_batt_int "CurrentCapacity")
   batt_max=$(_batt_int "MaxCapacity")

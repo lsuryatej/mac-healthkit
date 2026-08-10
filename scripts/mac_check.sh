@@ -201,16 +201,16 @@ if [ -n "$BATTERY_RAW" ]; then
   # a dictionary. awk '{print $NF}' grabs the last token of the whole line, not
   # the value for that key. Use grep -oE to extract exactly "KEY" = NUMBER.
   _batt_int() {
-    echo "$BATTERY_RAW" \
+    ( echo "$BATTERY_RAW" \
       | grep -oE "\"${1}\"[[:space:]]*=[[:space:]]*[0-9]+" \
       | grep -oE '[0-9]+$' \
-      | head -1
+      | head -1 ) || true
   }
   _batt_str() {
-    echo "$BATTERY_RAW" \
+    ( echo "$BATTERY_RAW" \
       | grep -oE "\"${1}\"[[:space:]]*=[[:space:]]*[A-Za-z]+" \
       | grep -oE '[A-Za-z]+$' \
-      | head -1
+      | head -1 ) || true
   }
 
   _cyc=$(_batt_int "CycleCount")
@@ -900,7 +900,8 @@ if float_gt "$LOAD_1M" "4"; then
   else
     add_issue "CPU load is ${LOAD_1M} (threshold: 4)"
   fi
-  _top_is_system=$(echo "$TOP_CPU_NAME" | grep -cE '^(kernel|sysmond|WindowServer|launchd|loginwindow)$' || echo 0)
+  _top_is_system=$(echo "$TOP_CPU_NAME" | grep -cE '^(kernel|sysmond|WindowServer|launchd|loginwindow)$' || true)
+  _top_is_system="${_top_is_system:-0}"
   if [ "${_top_is_system:-1}" -eq 0 ] && [ -n "$TOP_CPU_NAME" ]; then
     add_careful \
       "kill -9 ${TOP_CPU_PID}   # ${TOP_CPU_NAME}  (${TOP_CPU_PCT}% CPU)" \

@@ -98,8 +98,8 @@ thermal_level=$(sysctl -n kern.thermalevel 2>/dev/null || echo 0)
 # ── Battery (ioreg, no root) ──────────────────────────────────────────────────
 BATTERY_RAW=$(ioreg -r -c AppleSmartBattery -n AppleSmartBattery 2>/dev/null || true)
 if [ -n "$BATTERY_RAW" ]; then
-  _batt_int() { echo "$BATTERY_RAW" \
-    | grep -oE "\"${1}\"[[:space:]]*=[[:space:]]*[0-9]+" | grep -oE '[0-9]+$' | head -1; }
+  _batt_int() { ( echo "$BATTERY_RAW" \
+    | grep -oE "\"${1}\"[[:space:]]*=[[:space:]]*[0-9]+" | grep -oE '[0-9]+$' | head -1 ) || true; }
   batt_cycles=$(_batt_int "CycleCount")
   batt_soc=$(_batt_int "StateOfCharge")
   batt_current=$(_batt_int "CurrentCapacity")

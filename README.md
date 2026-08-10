@@ -46,7 +46,7 @@ A menu will appear. Pick your output style, follow the prompts. That's it.
 
 After a day or two, run `mhk` again and choose **Weekly trend report** from the menu to see how your Mac has been performing over time.
 
-> If Terminal ever says `command not found: mhk`, open a new Terminal window and try again — or re-run the install command from Step 3.
+> **Troubleshooting:** If Terminal says `command not found: mhk`, macOS prevented writing to `/usr/local/bin` without admin rights. Fix it with `sudo bash install/install.sh` or run `bash scripts/mac_menu.sh` directly.
 
 ---
 
@@ -84,7 +84,7 @@ bash install/install.sh
 
 The installer:
 - Makes all scripts executable
-- Installs the `mhk` command to `/usr/local/bin/` so you can run it from anywhere (falls back to printing a sudo one-liner if that directory needs admin rights)
+- Installs the `mhk` command to `/usr/local/bin/` (if permission fails, run `sudo bash install/install.sh`)
 - Copies three launchd plists to `~/Library/LaunchAgents/`
 - Loads the background logger (every 5 min), watcher (every 10 min), and weekly report generator (Sundays 7 pm)
 - Creates `~/.mac-healthkit/logs/`, `~/.mac-healthkit/snapshots/`, and `~/.mac-healthkit/reports/`
