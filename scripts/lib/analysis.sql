@@ -1,0 +1,385 @@
+-- analysis.sql — every number the dashboard and reports show, as TEMP views.
+-- Usage: `.read analysis.sql` inside a sqlite3 session on mhk.db, then query the a_* views.
+-- Nothing here writes to the database; all objects are TEMP and vanish with the session.
+--
+-- Thresholds scale with the CPU: meta.ncpu (set by mac_export.sh from hw.ncpu).
+--   calm < 0.5×cores ≤ busy < cores ≤ overloaded;  spike ≥ 3×cores
+-- Battery wear reference: Apple rates Mac batteries at 80% after 1000 cycles = 0.02 %/cycle.
+
+-- ── Materialised samples with derived calendar fields ────────────────────────
+-- Built once per session so the window functions below don't rescan per view.
+-- Results that several others read (a_monthly, a_battery_wear, a_disk_forecast,
+-- a_recent, a_status) are TEMP TABLEs for the same reason: a view would be
+-- recomputed at every reference, which made the verdict cost 0.6 s instead of ~0.2 s.
+CREATE TEMP TABLE x AS
+SELECT
+  s.*,
+  substr(ts, 1, 10)                          AS day,
+  date(ts, '-6 days', 'weekday 1')           AS week,      -- Monday of the week
+  substr(ts, 1, 7)                           AS month,
+  CAST(substr(ts, 12, 2) AS INTEGER)         AS hour,
+  (julianday(ts) - julianday(lag(ts) OVER (ORDER BY ts))) * 1440 AS gap_min
+FROM main.samples s;
+CREATE INDEX temp.x_day ON x (day);
+
+CREATE TEMP VIEW a_params AS
+SELECT
+  coalesce((SELECT CAST(value AS REAL) FROM main.meta WHERE key = 'ncpu'), 8) AS ncpu,
+  0.02                                                                         AS spec_wear_per_cycle,
+  10.0                                                                         AS disk_floor_gb,
+  (SELECT max(ts) FROM x)                                                      AS latest_ts,
+  (SELECT max(day) FROM x)                                                     AS today;
+
+-- Is this process name a macOS system job rather than an app the user runs?
+-- Lower-case-only names (sharingd, apsd, mds_stores) are Apple daemons, except
+-- developer runtimes; CamelCase Apple jobs end in Service/Agent/Extension.
+CREATE TEMP VIEW a_proc_kind AS
+SELECT DISTINCT top_cpu_proc AS proc,
+  CASE
+    WHEN top_cpu_proc IS NULL THEN 'unknown'
+    WHEN top_cpu_proc GLOB 'com.apple.*'
+      OR top_cpu_proc IN ('WindowServer', 'kernel_task', 'launchd', 'Spotlight', 'Finder', 'Dock',
+                          'SystemUIServer', 'ControlCenter', 'loginwindow', 'TextInputMenuAgent')
+      OR top_cpu_proc GLOB '*Service' OR top_cpu_proc GLOB '*Agent' OR top_cpu_proc GLOB '*Extension'
+      OR (top_cpu_proc NOT GLOB '*[A-Z]*'
+          AND top_cpu_proc NOT IN ('node', 'bash', 'zsh', 'sh', 'python', 'python3', 'ruby', 'java',
+                                   'deno', 'bun', 'go', 'cargo', 'rustc', 'claude', 'ollama', 'docker',
+                                   'qemu-system-aarch64', 'ffmpeg', 'git', 'top'))
+      THEN 'system'
+    ELSE 'app'
+  END AS kind
+FROM x;
+
+-- ── Monthly rollup ("Mac Physical") ──────────────────────────────────────────
+CREATE TEMP TABLE a_monthly AS
+WITH r AS (
+  SELECT month, load_1m, swap_used_mb,
+    row_number() OVER (PARTITION BY month ORDER BY load_1m)      AS rn_load,
+    row_number() OVER (PARTITION BY month ORDER BY swap_used_mb) AS rn_swap,
+    count(*)     OVER (PARTITION BY month)                       AS cnt
+  FROM x
+),
+p95 AS (
+  SELECT month,
+    max(CASE WHEN rn_load = CAST(cnt * 0.95 AS INTEGER) + 1 THEN load_1m END)      AS load_p95,
+    max(CASE WHEN rn_swap = CAST(cnt * 0.95 AS INTEGER) + 1 THEN swap_used_mb END) AS swap_p95_mb
+  FROM r GROUP BY month
+),
+bh AS (
+  SELECT month, avg(battery_health_pct) AS battery_health_median FROM (
+    SELECT month, battery_health_pct,
+      row_number() OVER (PARTITION BY month ORDER BY battery_health_pct) AS rn,
+      count(*)     OVER (PARTITION BY month)                             AS cnt
+    FROM x WHERE battery_health_pct IS NOT NULL
+  ) WHERE rn IN ((cnt + 1) / 2, (cnt + 2) / 2) GROUP BY month
+)
+SELECT
+  x.month,
+  count(*)                                                               AS samples,
+  round(count(*) * 5 / 60.0)                                             AS hours_awake,
+  round(avg(load_1m), 2)                                                 AS load_avg,
+  p95.load_p95,
+  round(100.0 * sum(load_1m >= (SELECT ncpu FROM a_params)) / count(*), 1) AS overloaded_pct,
+  round(avg(mem_free_pct), 1)                                            AS mem_free_avg,
+  round(avg(swap_used_mb))                                               AS swap_avg_mb,
+  p95.swap_p95_mb,
+  round(100.0 * sum(swap_used_mb > 4096) / count(*), 1)                  AS swap_over_4gb_pct,
+  round(100.0 * sum(mem_pressure_level > 1) / nullif(count(mem_pressure_level), 0), 1) AS pressure_warn_pct,
+  round(avg(gpu_util_pct), 1)                                            AS gpu_avg,
+  round(100.0 * sum(thermal_level > 0) / nullif(count(thermal_level), 0), 2) AS throttled_pct,
+  round(bh.battery_health_median, 1)                                     AS battery_health_median,
+  min(battery_cycle_count)                                               AS cycles_start,
+  max(battery_cycle_count)                                               AS cycles_end,
+  round(min(disk_free_gb), 1)                                            AS disk_free_min_gb,
+  round(100.0 * sum(power_source = 'ac') / nullif(count(power_source), 0), 1) AS on_ac_pct
+FROM x
+JOIN p95 USING (month)
+LEFT JOIN bh USING (month)
+GROUP BY x.month
+ORDER BY x.month;
+
+-- ── Daily rollup (charts) ────────────────────────────────────────────────────
+CREATE TEMP VIEW a_daily AS
+SELECT
+  day,
+  count(*)                                         AS samples,
+  round(avg(load_1m), 2)                           AS load_avg,
+  round(max(load_1m), 1)                           AS load_max,
+  round(avg(swap_used_mb))                         AS swap_avg_mb,
+  max(swap_used_mb)                                AS swap_max_mb,
+  round(avg(mem_free_pct), 1)                      AS mem_free_avg,
+  round(avg(gpu_util_pct), 1)                      AS gpu_avg,
+  round(min(disk_free_gb), 1)                      AS disk_free_min_gb,
+  max(battery_cycle_count)                         AS cycles,
+  round(100.0 * sum(power_source = 'ac') / nullif(count(power_source), 0)) AS on_ac_pct,
+  sum(power_source = 'battery' AND battery_pct < 20) AS low_battery_samples,
+  sum(hour < 6)                                    AS overnight_samples
+FROM x GROUP BY day ORDER BY day;
+
+-- ── Battery ──────────────────────────────────────────────────────────────────
+-- Weekly median smooths the ±3-point jitter in NominalChargeCapacity readings.
+CREATE TEMP VIEW a_battery_weeks AS
+WITH med AS (
+  SELECT week, round(avg(h), 2) AS health_median, max(cnt) AS samples
+  FROM (
+    SELECT week, battery_health_pct AS h,
+      row_number() OVER (PARTITION BY week ORDER BY battery_health_pct) AS rn,
+      count(*)     OVER (PARTITION BY week)                             AS cnt
+    FROM x WHERE battery_health_pct IS NOT NULL
+  )
+  WHERE rn IN ((cnt + 1) / 2, (cnt + 2) / 2)
+  GROUP BY week
+  HAVING max(cnt) >= 50                      -- skip thin weeks (Mac barely used)
+)
+SELECT med.week, med.health_median, med.samples, max(x.battery_cycle_count) AS cycles
+FROM med JOIN x ON x.week = med.week
+GROUP BY med.week
+ORDER BY med.week;
+
+-- Least-squares fit of weekly median health against cycle count and against time.
+CREATE TEMP TABLE a_battery_wear AS
+WITH w AS (
+  SELECT health_median AS y, cycles AS c, julianday(week) AS t FROM a_battery_weeks WHERE cycles IS NOT NULL
+),
+fit AS (
+  SELECT count(*) AS n,
+    (count(*) * sum(c * y) - sum(c) * sum(y)) / nullif(count(*) * sum(c * c) - sum(c) * sum(c), 0) AS slope_per_cycle,
+    (count(*) * sum(t * y) - sum(t) * sum(y)) / nullif(count(*) * sum(t * t) - sum(t) * sum(t), 0) AS slope_per_day
+  FROM w
+),
+now AS (
+  SELECT health_median AS health_now, cycles AS cycles_now, week AS week_now
+  FROM a_battery_weeks ORDER BY week DESC LIMIT 1
+),
+pace AS (   -- cycles per week over the last 4 weeks
+  SELECT (max(battery_cycle_count) - min(battery_cycle_count)) * 7.0
+         / nullif(julianday(max(ts)) - julianday(min(ts)), 0) AS cycles_per_week
+  FROM x WHERE ts >= datetime((SELECT latest_ts FROM a_params), '-28 days')
+),
+first AS (SELECT health_median AS health_first, cycles AS cycles_first, week AS week_first
+          FROM a_battery_weeks ORDER BY week LIMIT 1)
+SELECT
+  fit.n                                                    AS weeks_fitted,
+  first.week_first, first.health_first, first.cycles_first,
+  now.week_now, now.health_now, now.cycles_now,
+  round(-fit.slope_per_cycle, 4)                           AS wear_pct_per_cycle,
+  round(-fit.slope_per_day * 30.44, 2)                     AS wear_pct_per_month,
+  round(-fit.slope_per_cycle / (SELECT spec_wear_per_cycle FROM a_params), 1) AS wear_vs_spec,
+  round(pace.cycles_per_week, 1)                           AS cycles_per_week,
+  CASE WHEN fit.slope_per_cycle < 0 AND now.health_now > 80
+    THEN round((now.health_now - 80) / -fit.slope_per_cycle) END                         AS cycles_to_80,
+  CASE WHEN fit.slope_per_cycle < 0 AND now.health_now > 80 AND pace.cycles_per_week > 0
+    THEN date(now.week_now, printf('+%d days',
+      CAST((now.health_now - 80) / -fit.slope_per_cycle / pace.cycles_per_week * 7 AS INTEGER))) END AS date_at_80
+FROM fit, now, pace, first;
+
+-- Charging habits that drive wear, over the last 30 days and all v3 history.
+CREATE TEMP VIEW a_battery_habits AS
+SELECT
+  w.window_name,
+  count(*)                                                          AS samples,
+  round(100.0 * sum(power_source = 'battery') / count(*), 1)        AS on_battery_pct,
+  sum(power_source = 'battery' AND battery_pct < 20)                AS below_20_samples,
+  count(DISTINCT CASE WHEN power_source = 'battery' AND battery_pct < 20 THEN day END) AS days_below_20,
+  round(sum(power_source = 'ac' AND battery_pct >= 95) * 5 / 60.0)  AS hours_full_on_ac
+FROM x
+JOIN (SELECT 'last_30_days' AS window_name, datetime((SELECT latest_ts FROM a_params), '-30 days') AS since
+      UNION ALL SELECT 'all', '0000') w ON x.ts >= w.since
+WHERE power_source IS NOT NULL
+GROUP BY w.window_name;
+
+-- ── Disk ─────────────────────────────────────────────────────────────────────
+-- Linear trend of daily minimum free space over the last 28 days.
+CREATE TEMP TABLE a_disk_forecast AS
+WITH d AS (
+  SELECT julianday(day) AS t, disk_free_min_gb AS y FROM a_daily
+  WHERE disk_free_min_gb IS NOT NULL AND day >= date((SELECT today FROM a_params), '-28 days')
+),
+fit AS (
+  SELECT count(*) AS n,
+    (count(*) * sum(t * y) - sum(t) * sum(y)) / nullif(count(*) * sum(t * t) - sum(t) * sum(t), 0) AS slope
+  FROM d
+),
+now AS (SELECT disk_free_gb AS free_now FROM x WHERE disk_free_gb IS NOT NULL ORDER BY ts DESC LIMIT 1),
+lo  AS (SELECT min(disk_free_gb) AS free_min, (SELECT ts FROM x WHERE disk_free_gb = (SELECT min(disk_free_gb) FROM x) LIMIT 1) AS free_min_at FROM x),
+hi  AS (SELECT max(disk_free_gb) AS free_max FROM x)
+SELECT
+  round(now.free_now, 1)                    AS free_now_gb,
+  round(lo.free_min, 1)                     AS free_min_gb,
+  lo.free_min_at,
+  round(hi.free_max, 1)                     AS free_max_gb,
+  fit.n                                     AS days_fitted,
+  round(fit.slope * 7, 1)                   AS change_gb_per_week,
+  CASE WHEN fit.slope < -0.05 THEN
+    round((now.free_now - (SELECT disk_floor_gb FROM a_params)) / -fit.slope / 7, 1) END AS weeks_to_floor
+FROM now, lo, hi, fit;
+
+-- Folder growth between the newest snapshot and one ~4 weeks older (and the previous one).
+CREATE TEMP VIEW a_disk_growth AS
+WITH latest AS (SELECT max(taken_on) AS d FROM main.disk_snapshots),
+prev AS (SELECT max(taken_on) AS d FROM main.disk_snapshots WHERE taken_on < (SELECT d FROM latest)),
+month_ago AS (SELECT max(taken_on) AS d FROM main.disk_snapshots
+              WHERE taken_on <= date((SELECT d FROM latest), '-21 days')),
+windows AS (SELECT 'since_last' AS window_name, (SELECT d FROM prev) AS since
+            UNION ALL SELECT 'since_month', (SELECT d FROM month_ago))
+SELECT
+  w.window_name, w.since, (SELECT d FROM latest) AS until, cur.path,
+  round(cur.kb / 1048576.0, 2)                     AS size_gb,
+  round((cur.kb - coalesce(old.kb, 0)) / 1048576.0, 2) AS change_gb
+FROM windows w
+JOIN main.disk_snapshots cur ON cur.taken_on = (SELECT d FROM latest)
+LEFT JOIN main.disk_snapshots old ON old.taken_on = w.since AND old.path = cur.path
+WHERE w.since IS NOT NULL AND abs(cur.kb - coalesce(old.kb, 0)) >= 262144   -- ≥ 256 MB
+ORDER BY w.window_name, change_gb DESC;
+
+-- ── CPU spikes ───────────────────────────────────────────────────────────────
+CREATE TEMP VIEW a_spikes AS
+SELECT
+  ts, round(load_1m, 1) AS load_1m, x.top_cpu_proc AS proc, top_cpu_pct AS proc_cpu_pct,
+  CASE
+    WHEN gap_min > 15 THEN 'after_wake'
+    ELSE k.kind
+  END AS cause,
+  round(gap_min) AS minutes_since_previous_sample
+FROM x LEFT JOIN a_proc_kind k ON k.proc = x.top_cpu_proc
+WHERE load_1m >= 3 * (SELECT ncpu FROM a_params)
+ORDER BY ts;
+
+-- ── Nights (midnight–6 am) ───────────────────────────────────────────────────
+-- The logger only runs while the Mac is awake, so overnight samples = awake overnight.
+CREATE TEMP VIEW a_nights AS
+WITH n AS (
+  SELECT day, count(*) AS samples, top_cpu_proc AS proc FROM x WHERE hour < 6 GROUP BY day, top_cpu_proc
+),
+ranked AS (
+  SELECT day, proc, samples, sum(samples) OVER (PARTITION BY day) AS total,
+    row_number() OVER (PARTITION BY day ORDER BY samples DESC) AS rn
+  FROM n
+)
+SELECT d.day,
+  coalesce(r.total, 0) * 5            AS awake_minutes,
+  r.proc                              AS top_process
+FROM (SELECT DISTINCT day FROM x) d
+LEFT JOIN ranked r ON r.day = d.day AND r.rn = 1
+ORDER BY d.day;
+
+-- Hour-by-day presence grid for the heatmap (last 28 days).
+CREATE TEMP VIEW a_hourly AS
+SELECT day, hour, count(*) AS samples
+FROM x WHERE day > date((SELECT today FROM a_params), '-28 days')
+GROUP BY day, hour ORDER BY day, hour;
+
+-- ── Apps ─────────────────────────────────────────────────────────────────────
+CREATE TEMP VIEW a_top_procs AS
+SELECT * FROM (
+  SELECT month, 'cpu' AS metric, top_cpu_proc AS proc, count(*) AS samples,
+    row_number() OVER (PARTITION BY month ORDER BY count(*) DESC) AS rank
+  FROM x WHERE top_cpu_proc IS NOT NULL GROUP BY month, top_cpu_proc
+  UNION ALL
+  SELECT month, 'mem', top_mem_proc, count(*),
+    row_number() OVER (PARTITION BY month ORDER BY count(*) DESC)
+  FROM x WHERE top_mem_proc IS NOT NULL GROUP BY month, top_mem_proc
+) WHERE rank <= 5
+ORDER BY month, metric, rank;
+
+-- ── Incidents ────────────────────────────────────────────────────────────────
+CREATE TEMP VIEW a_incidents AS
+SELECT substr(ts, 1, 7) AS month, type, count(*) AS n, max(ts) AS last_at
+FROM main.events GROUP BY month, type ORDER BY month, type;
+
+-- ── Data quality ─────────────────────────────────────────────────────────────
+CREATE TEMP VIEW a_gaps AS   -- stretches of more than a day with no samples
+SELECT datetime(julianday(ts) - gap_min / 1440.0) AS from_ts, ts AS to_ts, round(gap_min / 1440.0, 1) AS days
+FROM x WHERE gap_min > 1440 ORDER BY ts;
+
+CREATE TEMP VIEW a_coverage AS
+SELECT min(ts) AS first_ts, max(ts) AS last_ts, count(*) AS samples, count(DISTINCT day) AS days_logged,
+  round(julianday(max(ts)) - julianday(min(ts))) + 1 AS days_spanned,
+  round((julianday('now', 'localtime') - julianday(max(ts))) * 1440) AS minutes_since_last
+FROM x;
+
+-- ── Status chips + verdict ───────────────────────────────────────────────────
+CREATE TEMP TABLE a_recent AS   -- last 30 days, for "how is it doing now"
+SELECT
+  round(avg(load_1m), 2)                                                       AS load_avg,
+  round(100.0 * sum(load_1m >= (SELECT ncpu FROM a_params)) / count(*), 1)     AS overloaded_pct,
+  round(100.0 * sum(thermal_level > 0) / nullif(count(thermal_level), 0), 2)   AS throttled_pct,
+  (SELECT swap_p95_mb FROM a_monthly ORDER BY month DESC LIMIT 1)              AS swap_p95_mb,
+  round(100.0 * sum(mem_pressure_level > 1) / nullif(count(mem_pressure_level), 0), 1) AS pressure_warn_pct,
+  (SELECT count(*) FROM a_nights WHERE day > date((SELECT today FROM a_params), '-7 days') AND awake_minutes >= 30) AS awake_nights_7d,
+  (SELECT count(*) FROM a_spikes WHERE ts >= datetime((SELECT latest_ts FROM a_params), '-30 days') AND cause = 'app') AS app_spikes_30d
+FROM x WHERE ts >= datetime((SELECT latest_ts FROM a_params), '-30 days');
+
+-- Every area always gets a row; 'unknown' when there isn't enough data to judge.
+-- Battery wear needs ≥ 6 weekly medians: fewer and the fit is mostly jitter.
+CREATE TEMP TABLE a_status AS
+SELECT 'battery' AS area,
+  CASE WHEN coalesce(w.weeks_fitted, 0) < 6 OR w.wear_vs_spec IS NULL THEN 'unknown'
+       WHEN w.wear_vs_spec > 3 OR w.health_now < 80 THEN 'bad'
+       WHEN w.wear_vs_spec > 1.5 THEN 'watch' ELSE 'good' END AS status,
+  CASE WHEN coalesce(w.weeks_fitted, 0) < 6 OR w.wear_vs_spec IS NULL
+         THEN 'Needs about 6 weeks of history to judge wear'
+       WHEN w.wear_vs_spec <= 1.5 THEN printf('%.1f%% health, ageing normally', w.health_now)
+       ELSE printf('%.1f%% health, wearing %.1f× faster than normal', w.health_now, w.wear_vs_spec) END AS label
+FROM (SELECT 1) LEFT JOIN a_battery_wear w
+UNION ALL
+SELECT 'storage',
+  CASE WHEN d.free_now_gb IS NULL THEN 'unknown'
+       WHEN d.free_now_gb < 20 OR d.weeks_to_floor < 8 THEN 'bad'
+       WHEN d.free_now_gb < 50 OR d.weeks_to_floor < 26 THEN 'watch' ELSE 'good' END,
+  CASE WHEN d.free_now_gb IS NULL THEN 'No disk readings yet' ELSE
+    printf('%.0f GB free', d.free_now_gb) ||
+    CASE WHEN d.weeks_to_floor IS NOT NULL THEN printf(', full in about %d weeks at this rate', CAST(d.weeks_to_floor AS INTEGER))
+         WHEN d.change_gb_per_week > 0.5 THEN printf(', freeing up about %.0f GB a week', d.change_gb_per_week)
+         ELSE ', holding steady' END END
+FROM (SELECT 1) LEFT JOIN a_disk_forecast d
+UNION ALL
+SELECT 'memory',
+  CASE WHEN swap_p95_mb IS NULL THEN 'unknown' WHEN swap_p95_mb > 8192 THEN 'bad'
+       WHEN swap_p95_mb > 4096 OR pressure_warn_pct > 20 THEN 'watch' ELSE 'good' END,
+  CASE WHEN swap_p95_mb IS NULL THEN 'No memory readings yet'
+       ELSE printf('Swap usually under %.1f GB', swap_p95_mb / 1024.0) END
+FROM a_recent
+UNION ALL
+SELECT 'cpu',
+  CASE WHEN load_avg IS NULL THEN 'unknown' WHEN throttled_pct > 5 OR overloaded_pct > 10 THEN 'bad'
+       WHEN throttled_pct > 0 OR overloaded_pct > 3 THEN 'watch' ELSE 'good' END,
+  CASE WHEN load_avg IS NULL THEN 'No CPU readings yet'
+       WHEN throttled_pct > 0 THEN printf('Throttled %.1f%% of the time', throttled_pct)
+       ELSE printf('Calm (average load %.1f on %d cores), never throttled', load_avg, CAST((SELECT ncpu FROM a_params) AS INTEGER)) END
+FROM a_recent
+UNION ALL
+SELECT 'sleep',
+  CASE WHEN load_avg IS NULL THEN 'unknown' WHEN awake_nights_7d >= 4 THEN 'watch' ELSE 'good' END,
+  CASE WHEN load_avg IS NULL THEN 'No nights logged yet'
+       ELSE printf('Awake past midnight on %d of the last 7 nights', awake_nights_7d) END
+FROM a_recent;
+
+CREATE TEMP VIEW a_verdict AS
+WITH s AS (SELECT
+  sum(status = 'bad') AS bad, sum(status = 'watch') AS watch,
+  max(CASE WHEN area = 'battery' THEN status END) AS battery_status,
+  max(CASE WHEN area = 'storage' THEN status END) AS storage_status,
+  max(CASE WHEN area = 'storage' THEN label END)  AS storage,
+  max(CASE WHEN area IN ('memory', 'cpu') AND status IN ('bad', 'watch') THEN label END) AS strained,
+  (SELECT samples FROM a_coverage)                AS samples
+  FROM a_status)
+SELECT
+  CASE WHEN samples < 288 THEN   -- under a day of 5-minute samples
+    printf('Collecting data: %.0f hours logged so far. The first verdict appears after about a day of use.', samples * 5 / 60.0)
+  ELSE
+    CASE WHEN bad = 0 AND watch = 0 THEN 'Healthy.'
+         WHEN bad = 0 THEN 'Healthy, with ' || watch || CASE watch WHEN 1 THEN ' thing' ELSE ' things' END || ' to watch.'
+         ELSE 'Mostly healthy, but ' || bad || CASE bad WHEN 1 THEN ' area needs' ELSE ' areas need' END || ' attention.' END
+    || ' ' ||
+    CASE WHEN battery_status IN ('bad', 'watch')
+           THEN (SELECT printf('Battery is at %.1f%% and wearing %.1f× faster than normal, at %.1f cycles a week.',
+                               health_now, wear_vs_spec, cycles_per_week) FROM a_battery_wear)
+         WHEN battery_status = 'good' THEN 'Battery is ageing normally.'
+         ELSE 'Battery wear can be judged after about 6 weeks of history.' END
+    || ' ' ||
+    CASE WHEN storage_status IN ('bad', 'watch') THEN 'Storage: ' || storage || '.'
+         WHEN strained IS NOT NULL THEN strained || '.'
+         ELSE 'CPU and memory are comfortable.' END
+  END AS verdict
+FROM s;

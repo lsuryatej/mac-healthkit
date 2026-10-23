@@ -338,6 +338,7 @@ main_menu() {
 case "${1:-}" in
   "")       ;;
   migrate)  exec bash "$SCRIPT_DIR/mac_migrate.sh" ;;
+  export)   shift; exec bash "$SCRIPT_DIR/mac_export.sh" "$@" ;;
   doctor)   exec bash "$SCRIPT_DIR/mac_doctor.sh" ;;
   check)    shift; exec bash "$SCRIPT_DIR/mac_check.sh" "$@" ;;
   weekly)   shift; exec bash "$SCRIPT_DIR/mac_weekly_report.sh" "$@" ;;
@@ -346,6 +347,7 @@ case "${1:-}" in
     printf "usage: mhk [command]\n\n"
     printf "  (none)    interactive menu\n  check     health check now\n  weekly    weekly trend report\n"
     printf "  disk      disk growth check\n  doctor    pipeline self-check\n  migrate   import CSV history into the database\n"
+    printf "  export    all trends and the verdict as JSON (--out FILE)\n"
     exit 0 ;;
   *) printf "mhk: unknown command '%s' (try: mhk help)\n" "$1" >&2; exit 1 ;;
 esac

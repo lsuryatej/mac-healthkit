@@ -195,15 +195,15 @@ Rules that keep it there:
 
 ## Phases
 
-**0. Housekeeping** (½ day)
+**0. Housekeeping** (½ day) ✓ done 2026-10-23
 - Triage untracked files: `cyclescreen-routine/` doesn't belong here; decide on `rss_watch.sh`/`rss_analyze.sh`
   (keep as `mhk rss` or drop).
 - Fix `mhk` install path (no-sudo fallback to `~/.local/bin`), fix disk-diff misreport, commit the pending branch.
 
-**1. SQLite store + importer** (1–2 days) — schema, `mhk migrate`, logger dual-write, doctor checks DB.
+**1. SQLite store + importer** (1–2 days) ✓ done 2026-10-23 — schema, `mhk migrate`, logger dual-write, doctor checks DB.
 _Exit: every historical row queryable; pre-fix garbage is NULL; row counts match CSV._
 
-**2. Analysis views + JSON export** (1–2 days) — rollups, smoothing, wear rate, disk forecast,
+**2. Analysis views + JSON export** (1–2 days) ✓ done 2026-10-23: `scripts/lib/analysis.sql`, `mhk export`, `tests/test_db.sh` — rollups, smoothing, wear rate, disk forecast,
 spike classification, verdict text. _Exit: `mhk export --json` reproduces this audit's numbers._
 
 **3. Dashboard** (2–3 days) — `ui/` source (HTML/CSS/JS + SVG chart helpers), `mhk ui`, hourly regen agent.
