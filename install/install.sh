@@ -80,6 +80,7 @@ SCRIPTS=(
   "$REPO_ROOT/scripts/mac_report_gen.sh"
   "$REPO_ROOT/scripts/mac_migrate.sh"
   "$REPO_ROOT/scripts/mac_export.sh"
+  "$REPO_ROOT/scripts/mac_ui.sh"
   "$REPO_ROOT/personas/engineer.sh"
   "$REPO_ROOT/personas/plaintext.sh"
   "$REPO_ROOT/personas/girlypop.sh"

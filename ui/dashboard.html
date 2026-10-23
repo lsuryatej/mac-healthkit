@@ -1,0 +1,890 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mac Health</title>
+<style>
+/* ── Tokens ───────────────────────────────────────────────────────────────
+   Cool graphite neutrals (hue 255), one data blue, a fixed status set that
+   always travels with an icon and a word. Dark mode is its own set of steps. */
+:root {
+  color-scheme: light;
+  --bg:        oklch(0.982 0.003 255);
+  --surface:   oklch(0.995 0.002 255);
+  --raised:    oklch(0.962 0.005 255);
+  --ink:       oklch(0.23 0.012 255);
+  --ink-2:     oklch(0.44 0.012 255);
+  --ink-3:     oklch(0.58 0.010 255);
+  --line:      oklch(0.89 0.006 255);
+  --line-soft: oklch(0.935 0.005 255);
+  --series:    #2a78d6;
+  --series-soft: oklch(0.62 0.12 255 / 0.18);
+  --ref:       oklch(0.62 0.010 255);
+  --good:      #0ca30c;
+  --watch:     #c98500;
+  --bad:       #d03b3b;
+  --unknown:   oklch(0.62 0.010 255);
+  --heat-0:    oklch(0.94 0.005 255);
+  --heat-1:    #b7d3f6;
+  --heat-2:    #6da7ec;
+  --heat-3:    #2a78d6;
+  --heat-4:    #184f95;
+  --focus:     #2a78d6;
+  --shadow:    0 8px 24px -12px oklch(0.3 0.03 255 / 0.25);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg:        oklch(0.185 0.008 255);
+    --surface:   oklch(0.215 0.009 255);
+    --raised:    oklch(0.25 0.010 255);
+    --ink:       oklch(0.95 0.005 255);
+    --ink-2:     oklch(0.78 0.008 255);
+    --ink-3:     oklch(0.64 0.010 255);
+    --line:      oklch(0.33 0.010 255);
+    --line-soft: oklch(0.28 0.009 255);
+    --series:    #3987e5;
+    --series-soft: oklch(0.62 0.13 255 / 0.22);
+    --ref:       oklch(0.62 0.010 255);
+    --watch:     #fab219;
+    --bad:       #e66767;
+    --heat-0:    oklch(0.27 0.009 255);
+    --heat-1:    #184f95;
+    --heat-2:    #256abf;
+    --heat-3:    #3987e5;
+    --heat-4:    #86b6ef;
+    --focus:     #3987e5;
+    --shadow:    0 8px 24px -12px oklch(0 0 0 / 0.6);
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg:        oklch(0.185 0.008 255);
+  --surface:   oklch(0.215 0.009 255);
+  --raised:    oklch(0.25 0.010 255);
+  --ink:       oklch(0.95 0.005 255);
+  --ink-2:     oklch(0.78 0.008 255);
+  --ink-3:     oklch(0.64 0.010 255);
+  --line:      oklch(0.33 0.010 255);
+  --line-soft: oklch(0.28 0.009 255);
+  --series:    #3987e5;
+  --series-soft: oklch(0.62 0.13 255 / 0.22);
+  --ref:       oklch(0.62 0.010 255);
+  --watch:     #fab219;
+  --bad:       #e66767;
+  --heat-0:    oklch(0.27 0.009 255);
+  --heat-1:    #184f95;
+  --heat-2:    #256abf;
+  --heat-3:    #3987e5;
+  --heat-4:    #86b6ef;
+  --focus:     #3987e5;
+  --shadow:    0 8px 24px -12px oklch(0 0 0 / 0.6);
+}
+
+/* ── Base ─────────────────────────────────────────────────────────────── */
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; scroll-padding-top: 64px; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 15px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+}
+h1, h2, h3 { margin: 0; font-weight: 600; letter-spacing: -0.01em; }
+p { margin: 0; }
+a { color: inherit; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
+.mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 0.92em; }
+.muted { color: var(--ink-3); }
+.soft { color: var(--ink-2); }
+
+/* ── Top bar ──────────────────────────────────────────────────────────── */
+.top {
+  position: sticky; top: 0; z-index: 10;
+  background: color-mix(in oklch, var(--bg) 88%, transparent);
+  backdrop-filter: saturate(1.4) blur(12px);
+  -webkit-backdrop-filter: saturate(1.4) blur(12px);
+  border-bottom: 1px solid var(--line-soft);
+}
+.top-inner {
+  max-width: 1120px; margin: 0 auto; padding: 10px 24px;
+  display: flex; align-items: center; gap: 20px;
+}
+.brand { font-weight: 600; white-space: nowrap; }
+.brand span { color: var(--ink-3); font-weight: 400; }
+.nav { display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; flex: 1; }
+.nav::-webkit-scrollbar { display: none; }
+.nav a {
+  text-decoration: none; color: var(--ink-2); font-size: 13px;
+  padding: 4px 9px; border-radius: 6px; white-space: nowrap;
+  transition: background-color 150ms ease-out, color 150ms ease-out;
+}
+.nav a:hover { background: var(--raised); color: var(--ink); }
+.theme-btn {
+  border: 1px solid var(--line); background: var(--surface); color: var(--ink-2);
+  font: inherit; font-size: 12px; padding: 4px 10px; border-radius: 6px; cursor: pointer;
+  transition: border-color 150ms ease-out, color 150ms ease-out;
+}
+.theme-btn:hover { color: var(--ink); border-color: var(--ink-3); }
+.theme-btn:active { transform: translateY(1px); }
+
+/* ── Layout ───────────────────────────────────────────────────────────── */
+main { max-width: 1120px; margin: 0 auto; padding: 0 24px 96px; }
+section.block { padding: 48px 0 8px; border-top: 1px solid var(--line); }
+.block-head { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; margin-bottom: 20px; }
+.block-head h2 { font-size: 19px; }
+.block-head p { color: var(--ink-2); max-width: 70ch; }
+.grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 32px 40px; }
+.span-8 { grid-column: span 8; } .span-4 { grid-column: span 4; }
+.span-6 { grid-column: span 6; } .span-7 { grid-column: span 7; } .span-5 { grid-column: span 5; }
+.span-12 { grid-column: span 12; }
+@media (max-width: 860px) {
+  /* one column: eleven 40px gaps alone would be wider than a phone */
+  .grid { grid-template-columns: minmax(0, 1fr); gap: 32px; }
+  .grid > * { grid-column: 1 / -1; }
+  .top-inner { padding: 10px 16px; gap: 12px; }
+  .brand span { display: none; }
+  /* fade the scrolling nav's right edge so it reads as "more this way" */
+  .nav { mask-image: linear-gradient(90deg, #000 85%, transparent); -webkit-mask-image: linear-gradient(90deg, #000 85%, transparent); }
+  main { padding: 0 16px 72px; }
+  section.block { padding-top: 36px; }
+  .verdict { padding: 36px 0 32px; }
+}
+h3.chart-title { font-size: 13px; font-weight: 600; color: var(--ink-2); margin-bottom: 8px; }
+.caption { font-size: 13px; color: var(--ink-3); margin-top: 8px; max-width: 70ch; }
+
+/* ── Verdict ──────────────────────────────────────────────────────────── */
+.verdict { padding: 56px 0 48px; }
+.verdict .eyebrow { font-size: 13px; color: var(--ink-3); margin-bottom: 14px; }
+.verdict h1 {
+  font-size: clamp(22px, 2.6vw, 30px); line-height: 1.3; font-weight: 500;
+  letter-spacing: -0.015em; max-width: 34ch; text-wrap: pretty;
+}
+.verdict h1 b { font-weight: 650; }
+.status { list-style: none; padding: 0; margin: 32px 0 0; display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr)); border-top: 1px solid var(--line-soft); }
+.status li { padding: 14px 16px 0 0; display: grid; grid-template-columns: 18px 1fr; gap: 2px 8px; align-content: start; }
+.status .area { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-2); }
+.status .label { grid-column: 2; font-size: 13.5px; color: var(--ink); line-height: 1.4; }
+.status .word { grid-column: 2; font-size: 12px; color: var(--ink-3); }
+@media (max-width: 860px) {
+  .status { grid-template-columns: 1fr 1fr; }
+}
+@media (max-width: 480px) {
+  .status { grid-template-columns: 1fr; }
+}
+.icon { width: 16px; height: 16px; display: block; margin-top: 1px; }
+.icon.good { color: var(--good); } .icon.watch { color: var(--watch); }
+.icon.bad { color: var(--bad); } .icon.unknown { color: var(--unknown); }
+
+/* ── Facts (definition lists beside charts) ───────────────────────────── */
+dl.facts { margin: 0; display: grid; gap: 18px; align-content: start; }
+dl.facts div { display: grid; gap: 2px; }
+dl.facts dt { font-size: 12.5px; color: var(--ink-3); }
+dl.facts dd { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -0.01em; line-height: 1.2; }
+dl.facts dd small { display: block; font-size: 13px; font-weight: 400; color: var(--ink-2); letter-spacing: 0; margin-top: 3px; }
+.advice { margin-top: 24px; padding: 14px 16px; background: var(--raised); border-radius: 10px; font-size: 13.5px; color: var(--ink-2); }
+.advice strong { color: var(--ink); font-weight: 600; }
+
+/* ── Charts ───────────────────────────────────────────────────────────── */
+.chart { position: relative; width: 100%; }
+.chart svg { display: block; width: 100%; overflow: visible; }
+.chart .axis text, .chart .lbl { fill: var(--ink-3); font-size: 11px; }
+.chart .lbl.strong { fill: var(--ink-2); font-weight: 600; }
+.chart .lbl { paint-order: stroke; stroke: var(--bg); stroke-width: 4px; stroke-linejoin: round; }
+.chart .grid-line { stroke: var(--line-soft); stroke-width: 1; }
+.chart .base-line { stroke: var(--line); stroke-width: 1; }
+.chart .threshold { stroke: var(--ink-3); stroke-width: 1; stroke-dasharray: 2 3; }
+.chart .hair { stroke: var(--ink-3); stroke-width: 1; pointer-events: none; }
+.chart .bar { fill: var(--series); transition: opacity 150ms ease-out; }
+.chart .bar.over { fill: var(--watch); }
+.chart .bar:hover, .chart .bar:focus { opacity: 0.8; outline: none; }
+.chart .cell { transition: stroke 120ms ease-out; stroke: transparent; stroke-width: 2; }
+.chart .cell:hover, .chart .cell:focus { stroke: var(--ink); outline: none; }
+.empty-chart { padding: 40px 0; color: var(--ink-3); font-size: 13.5px; border: 1px dashed var(--line); border-radius: 10px; text-align: center; }
+.tip {
+  position: fixed; z-index: 50; pointer-events: none; min-width: 140px; max-width: 280px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 8px; box-shadow: var(--shadow);
+  padding: 8px 10px; font-size: 12.5px; opacity: 0; transition: opacity 120ms ease-out;
+}
+.tip.on { opacity: 1; }
+.tip .t-head { color: var(--ink-3); margin-bottom: 4px; }
+.tip .t-row { display: grid; grid-template-columns: 14px auto 1fr; gap: 6px; align-items: center; }
+.tip .t-row b { font-weight: 600; color: var(--ink); }
+.tip .t-row span { color: var(--ink-2); }
+.tip .key { width: 12px; height: 2px; border-radius: 1px; }
+.tip .key.dash { background: repeating-linear-gradient(90deg, currentColor 0 3px, transparent 3px 5px) !important; }
+.legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--ink-2); margin-top: 8px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend i { display: inline-block; width: 14px; height: 2px; border-radius: 1px; }
+.legend i.dash { background: repeating-linear-gradient(90deg, var(--ref) 0 3px, transparent 3px 5px) !important; }
+.legend i.sq { width: 10px; height: 10px; border-radius: 2px; }
+
+/* ── Tables ───────────────────────────────────────────────────────────── */
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+th { text-align: left; font-weight: 600; font-size: 12px; color: var(--ink-3); padding: 8px 12px 8px 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
+td { padding: 9px 12px 9px 0; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
+td.num, th.num { text-align: right; }
+tr:last-child td { border-bottom: 0; }
+.months th:first-child, .months td:first-child { position: sticky; left: 0; background: var(--bg); }
+.months td.delta { color: var(--ink-2); white-space: nowrap; }
+.tag { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink-2); white-space: nowrap; }
+.tag i { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); }
+.tag.app i { background: var(--series); }
+.tag.after_wake i { background: transparent; border: 1.5px solid var(--ink-3); }
+.share { display: grid; grid-template-columns: 1fr 64px; gap: 10px; align-items: center; }
+.share .bar-track { height: 4px; background: var(--line-soft); border-radius: 2px; overflow: hidden; }
+.share .bar-fill { height: 100%; background: var(--series); border-radius: 2px; }
+details.more { margin-top: 10px; }
+details.more summary { cursor: pointer; font-size: 13px; color: var(--ink-2); list-style: none; display: inline-flex; gap: 6px; align-items: center; }
+details.more summary::-webkit-details-marker { display: none; }
+details.more summary::before { content: ""; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform 150ms ease-out; }
+details.more[open] summary::before { transform: rotate(45deg); }
+details.more summary:hover { color: var(--ink); }
+
+/* ── Empty / no data ──────────────────────────────────────────────────── */
+.nodata { padding: 96px 0; max-width: 56ch; }
+.nodata h1 { font-size: 26px; margin-bottom: 12px; }
+.nodata p { color: var(--ink-2); }
+footer { max-width: 1120px; margin: 0 auto; padding: 24px; color: var(--ink-3); font-size: 12.5px; border-top: 1px solid var(--line-soft); }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="top-inner">
+    <div class="brand">mac-healthkit <span>· Mac health</span></div>
+    <nav class="nav" aria-label="Sections">
+      <a href="#battery">Battery</a><a href="#storage">Storage</a><a href="#memory">Memory &amp; CPU</a>
+      <a href="#nights">Nights</a><a href="#spikes">Spikes</a><a href="#apps">Apps</a>
+      <a href="#months">Month by month</a><a href="#data">Data</a>
+    </nav>
+    <button class="theme-btn" id="theme" type="button" aria-label="Switch colour theme">Auto</button>
+  </div>
+</header>
+<main id="app"></main>
+<footer id="foot"></footer>
+<div class="tip" id="tip" role="status" aria-live="polite"></div>
+
+<script>const MHK_DATA = /*__MHK_DATA__*/null;</script>
+<script>
+"use strict";
+(function () {
+  const D = MHK_DATA;
+  const app = document.getElementById("app");
+  const NS = "http://www.w3.org/2000/svg";
+
+  /* ── Theme toggle: Auto → Light → Dark, remembered per browser ─────── */
+  const themeBtn = document.getElementById("theme");
+  const THEMES = ["auto", "light", "dark"];
+  let theme = "auto";
+  try { theme = localStorage.getItem("mhk-theme") || "auto"; } catch (e) {}
+  function applyTheme() {
+    if (theme === "auto") document.documentElement.removeAttribute("data-theme");
+    else document.documentElement.setAttribute("data-theme", theme);
+    themeBtn.textContent = theme[0].toUpperCase() + theme.slice(1);
+  }
+  themeBtn.addEventListener("click", () => {
+    theme = THEMES[(THEMES.indexOf(theme) + 1) % THEMES.length];
+    try { localStorage.setItem("mhk-theme", theme); } catch (e) {}
+    applyTheme();
+  });
+  applyTheme();
+
+  /* ── Small DOM helpers (text always via textContent) ──────────────── */
+  function h(tag, attrs, ...kids) {
+    const n = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v == null) continue;
+      if (k === "class") n.className = v; else n.setAttribute(k, v);
+    }
+    for (const k of kids.flat()) if (k != null) n.append(k.nodeType ? k : String(k));
+    return n;
+  }
+  function s(tag, attrs, parent) {
+    const n = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs || {})) if (v != null) n.setAttribute(k, v);
+    if (parent) parent.appendChild(n);
+    return n;
+  }
+  const ICONS = {
+    good: '<svg class="icon good" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="currentColor" opacity=".16"/><path d="M4.8 8.3l2.1 2.1 4.3-4.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    watch: '<svg class="icon watch" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8l6.6 11.6H1.4z" fill="currentColor" opacity=".18"/><path d="M8 1.8l6.6 11.6H1.4z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M8 6.2v3.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="8" cy="11.5" r=".9" fill="currentColor"/></svg>',
+    bad: '<svg class="icon bad" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="currentColor"/><path d="M8 4.3v4.6" stroke="var(--surface)" stroke-width="1.8" stroke-linecap="round"/><circle cx="8" cy="11.4" r="1" fill="var(--surface)"/></svg>',
+    unknown: '<svg class="icon unknown" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-dasharray="2.2 2"/></svg>',
+  };
+  function icon(status) {
+    const t = document.createElement("template");
+    t.innerHTML = ICONS[status] || ICONS.unknown;   // static markup, no data
+    return t.content.firstChild;
+  }
+  const WORD = { good: "Good", watch: "Worth watching", bad: "Needs attention", unknown: "Not enough data" };
+
+  /* ── Formatting ───────────────────────────────────────────────────── */
+  const MON = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+  function day(str) {           // 'YYYY-MM-DD[ HH:MM:SS]' → local Date
+    if (!str) return null;
+    const [d, t] = str.split(" "); const [y, m, dd] = d.split("-").map(Number);
+    const [hh, mi, ss] = (t || "0:0:0").split(":").map(Number);
+    return new Date(y, m - 1, dd, hh, mi, ss);
+  }
+  const fmtDay = (d) => `${MON[d.getMonth()]} ${d.getDate()}`;
+  const fmtDayY = (d) => `${MON[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`;
+  const fmtMonth = (m) => { const [y, mm] = m.split("-").map(Number); return `${MON[mm - 1]} ${y}`; };
+  const fmtMonthShort = (m) => MON[Number(m.split("-")[1]) - 1];
+  const n1 = (v) => v == null ? "–" : Number(v).toFixed(1);
+  const n0 = (v) => v == null ? "–" : Math.round(v).toLocaleString("en");
+  const gb = (mb) => mb == null ? "–" : (mb / 1024).toFixed(1) + " GB";
+  function ago(min) {
+    if (min == null) return "";
+    if (min < 2) return "just now";
+    if (min < 90) return `${Math.round(min)} min ago`;
+    if (min < 60 * 36) return `${Math.round(min / 60)} h ago`;
+    return `${Math.round(min / 1440)} days ago`;
+  }
+  const PROC_NICE = { load_high: "High CPU load", heavy_tabs: "Heavy browser tabs", mem_hog: "App using lots of memory", battery_low: "Low battery" };
+
+  /* ── Tooltip ──────────────────────────────────────────────────────── */
+  const tip = document.getElementById("tip");
+  function showTip(x, y, head, rows) {
+    tip.replaceChildren(h("div", { class: "t-head" }, head));
+    for (const r of rows) {
+      const key = h("i", { class: "key" + (r.dash ? " dash" : "") });
+      key.style.background = r.color || "var(--ink-3)"; key.style.color = r.color || "var(--ink-3)";
+      tip.append(h("div", { class: "t-row" }, key, h("b", {}, r.value), h("span", {}, r.label)));
+    }
+    tip.classList.add("on");
+    const w = tip.offsetWidth, ht = tip.offsetHeight;
+    let left = x + 14, top = y - ht - 10;
+    if (left + w > innerWidth - 8) left = x - w - 14;
+    if (top < 8) top = y + 16;
+    tip.style.left = left + "px"; tip.style.top = top + "px";
+  }
+  const hideTip = () => tip.classList.remove("on");
+
+  /* ── Scales & ticks ───────────────────────────────────────────────── */
+  const lin = (d0, d1, r0, r1) => (v) => r0 + (v - d0) / ((d1 - d0) || 1) * (r1 - r0);
+  function niceTicks(min, max, count) {
+    const raw = (max - min) / Math.max(1, count);
+    const mag = Math.pow(10, Math.floor(Math.log10(raw || 1)));
+    const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((st) => st >= raw) || raw;
+    const out = []; for (let v = Math.ceil(min / step) * step; v <= max + 1e-9; v += step) out.push(+v.toFixed(6));
+    return out;
+  }
+  // First-of-month ticks, thinned so labels keep ~64px apart at any width.
+  function monthTicks(t0, t1, plotW) {
+    const out = []; const d = new Date(t0.getFullYear(), t0.getMonth() + 1, 1);
+    while (d <= t1) { out.push(new Date(d)); d.setMonth(d.getMonth() + 1); }
+    const every = Math.max(1, Math.ceil(out.length / Math.max(1, Math.floor(plotW / 64))));
+    return out.filter((_, i) => i % every === 0);
+  }
+
+  /* Responsive charts: draw on first layout and whenever width changes. */
+  function mountChart(host, draw) {
+    let lastW = 0;
+    const ro = new ResizeObserver(() => {
+      const w = Math.round(host.clientWidth);
+      if (w && w !== lastW) { lastW = w; host.replaceChildren(); draw(w); }
+    });
+    ro.observe(host);
+  }
+  const emptyChart = (msg) => h("div", { class: "empty-chart" }, msg);
+
+  /* ── Line chart (time x, one y scale, crosshair tooltip) ──────────── */
+  function lineChart(host, o) {
+    mountChart(host, (W) => {
+      const H = o.height || 220;
+      const m = { t: 12, r: o.rightPad ?? 16, b: 26, l: 40 };
+      const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img", "aria-label": o.label }, null);
+      host.appendChild(svg);
+      const all = o.series.flatMap((se) => se.points);
+      const t0 = o.xMin || new Date(Math.min(...all.map((p) => p.x)));
+      const t1 = o.xMax || new Date(Math.max(...all.map((p) => p.x)));
+      const x = lin(+t0, +t1, m.l, W - m.r);
+      const y = lin(o.yMin, o.yMax, H - m.b, m.t);
+      const g = s("g", { class: "axis" }, svg);
+      for (const v of niceTicks(o.yMin, o.yMax, o.yTicks || 4)) {
+        s("line", { class: v === o.yMin ? "base-line" : "grid-line", x1: m.l, x2: W - m.r, y1: y(v), y2: y(v) }, g);
+        s("text", { x: m.l - 8, y: y(v) + 4, "text-anchor": "end" }, g).textContent = o.yFmt ? o.yFmt(v) : v;
+      }
+      for (const d of monthTicks(t0, t1, W - m.l - m.r)) {
+        const xt = x(+d);
+        if (xt < m.l + 10 || xt > W - m.r - 10) continue;
+        s("text", { x: xt, y: H - 8, "text-anchor": "middle" }, g).textContent =
+          d.getMonth() === 0 ? `${MON[0]} ${d.getFullYear()}` : MON[d.getMonth()];
+      }
+      // Threshold labels sit at the left edge: series end labels own the right edge.
+      for (const th of o.thresholds || []) {
+        s("line", { class: "threshold", x1: m.l, x2: W - m.r, y1: y(th.y), y2: y(th.y) }, svg);
+        s("text", { class: "lbl", x: m.l + 6, y: y(th.y) - 5, "text-anchor": "start" }, svg).textContent =
+          W < 480 && th.short ? th.short : th.label;
+      }
+      // Split a series wherever the logger was off for longer than gapDays, so a
+      // month of missing data is a visible break, not a confident straight line.
+      const gapMs = (o.gapDays || 3) * 864e5;
+      const segments = (pts) => pts.reduce((segs, p, i) => {
+        if (i === 0 || +p.x - +pts[i - 1].x > gapMs) segs.push([]);
+        segs[segs.length - 1].push(p); return segs;
+      }, []);
+      for (const se of o.series) {
+        if (!se.points.length) continue;
+        const segs = se.noBreaks ? [se.points] : segments(se.points);
+        if (se.area) {
+          for (const sg of segs) {
+            const d = sg.map((p, i) => `${i ? "L" : "M"}${x(+p.x)},${y(p.y)}`).join("") +
+              `L${x(+sg[sg.length - 1].x)},${y(o.yMin)}L${x(+sg[0].x)},${y(o.yMin)}Z`;
+            s("path", { d, fill: "var(--series-soft)", stroke: "none" }, svg);
+          }
+        }
+        const d = segs.map((sg) => sg.map((p, i) => `${i ? "L" : "M"}${x(+p.x)},${y(p.y)}`).join("")).join("");
+        s("path", { d, fill: "none", stroke: se.color, "stroke-width": se.width || 2,
+          "stroke-dasharray": se.dash ? "5 4" : null, "stroke-linejoin": "round", "stroke-linecap": "round" }, svg);
+        if (se.endLabel) {
+          const p = se.points[se.points.length - 1];
+          const lx = x(+p.x) + 8, ly = y(p.y) + 4 + (se.endLabelDy || 0);
+          s("text", { class: "lbl strong", x: lx, y: ly }, svg).textContent = se.endLabel;
+        }
+      }
+      for (const mk of o.markers || []) {
+        s("circle", { cx: x(+mk.x), cy: y(mk.y), r: 4.5, fill: "var(--surface)", stroke: mk.color || "var(--series)", "stroke-width": 2 }, svg);
+        const right = x(+mk.x) > W - 140;
+        s("text", { class: "lbl strong", x: x(+mk.x) + (right ? -10 : 10), y: y(mk.y) + (mk.dy ?? 16), "text-anchor": right ? "end" : "start" }, svg).textContent = mk.label;
+      }
+      // Crosshair over the primary series.
+      const prim = o.series[0].points;
+      if (!prim.length) return;
+      const hair = s("line", { class: "hair", y1: m.t, y2: H - m.b, opacity: 0 }, svg);
+      const dot = s("circle", { r: 4, fill: o.series[0].color, stroke: "var(--surface)", "stroke-width": 2, opacity: 0 }, svg);
+      const hit = s("rect", { x: m.l, y: 0, width: W - m.l - m.r, height: H, fill: "transparent", tabindex: 0,
+        "aria-label": o.label + ". Use left and right arrows to step through values." }, svg);
+      let idx = prim.length - 1;
+      function show(i, cx, cy) {
+        idx = Math.max(0, Math.min(prim.length - 1, i));
+        const p = prim[idx], px = x(+p.x);
+        hair.setAttribute("x1", px); hair.setAttribute("x2", px); hair.setAttribute("opacity", 1);
+        dot.setAttribute("cx", px); dot.setAttribute("cy", y(p.y)); dot.setAttribute("opacity", 1);
+        const r = svg.getBoundingClientRect();
+        const sx = r.left + px * (r.width / W), sy = r.top + y(p.y) * (r.height / H);
+        showTip(cx ?? sx, cy ?? sy, o.tipHead(p, idx), o.tipRows(p, idx));
+      }
+      function nearest(clientX) {
+        const r = svg.getBoundingClientRect(); const px = (clientX - r.left) * (W / r.width);
+        let best = 0, bd = Infinity;
+        prim.forEach((p, i) => { const dd = Math.abs(x(+p.x) - px); if (dd < bd) { bd = dd; best = i; } });
+        return best;
+      }
+      hit.addEventListener("pointermove", (e) => show(nearest(e.clientX), e.clientX, e.clientY));
+      hit.addEventListener("pointerleave", () => { hideTip(); hair.setAttribute("opacity", 0); dot.setAttribute("opacity", 0); });
+      hit.addEventListener("focus", () => show(idx));
+      hit.addEventListener("blur", () => { hideTip(); hair.setAttribute("opacity", 0); dot.setAttribute("opacity", 0); });
+      hit.addEventListener("keydown", (e) => {
+        if (e.key === "ArrowLeft") { show(idx - 1); e.preventDefault(); }
+        if (e.key === "ArrowRight") { show(idx + 1); e.preventDefault(); }
+      });
+    });
+  }
+
+  /* ── Bar chart (categories, per-bar tooltip) ──────────────────────── */
+  function barChart(host, o) {
+    mountChart(host, (W) => {
+      const H = o.height || 200, m = { t: 14, r: 12, b: 26, l: 40 };
+      const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img", "aria-label": o.label }, null);
+      host.appendChild(svg);
+      const y = lin(0, o.yMax, H - m.b, m.t);
+      const g = s("g", { class: "axis" }, svg);
+      for (const v of niceTicks(0, o.yMax, 4)) {
+        s("line", { class: v === 0 ? "base-line" : "grid-line", x1: m.l, x2: W - m.r, y1: y(v), y2: y(v) }, g);
+        s("text", { x: m.l - 8, y: y(v) + 4, "text-anchor": "end" }, g).textContent = o.yFmt ? o.yFmt(v) : v;
+      }
+      const band = (W - m.l - m.r) / o.items.length, bw = Math.min(36, band * 0.56);
+      o.items.forEach((it, i) => {
+        const cx = m.l + band * (i + 0.5);
+        const top = y(Math.max(0, it.value)), base = y(0), r = Math.min(4, (base - top) / 2);
+        const d = `M${cx - bw / 2},${base}V${top + r}Q${cx - bw / 2},${top} ${cx - bw / 2 + r},${top}H${cx + bw / 2 - r}Q${cx + bw / 2},${top} ${cx + bw / 2},${top + r}V${base}Z`;
+        const bar = s("path", { d, class: "bar" + (it.over ? " over" : ""), tabindex: 0, "aria-label": `${it.label}: ${o.valFmt(it.value)}` }, svg);
+        const tipOn = (e) => {
+          const rr = bar.getBoundingClientRect();
+          showTip(e && e.clientX ? e.clientX : rr.left + rr.width / 2, e && e.clientY ? e.clientY : rr.top,
+            it.label, [{ value: o.valFmt(it.value), label: o.valLabel, color: it.over ? "var(--watch)" : "var(--series)" }].concat(it.extra || []));
+        };
+        bar.addEventListener("pointermove", tipOn); bar.addEventListener("focus", () => tipOn());
+        bar.addEventListener("pointerleave", hideTip); bar.addEventListener("blur", hideTip);
+        s("text", { x: cx, y: H - 8, "text-anchor": "middle" }, g).textContent = it.short;
+      });
+      for (const th of o.thresholds || []) {
+        s("line", { class: "threshold", x1: m.l, x2: W - m.r, y1: y(th.y), y2: y(th.y) }, svg);
+        s("text", { class: "lbl", x: W - m.r, y: y(th.y) - 5, "text-anchor": "end" }, svg).textContent = th.label;
+      }
+    });
+  }
+
+  /* ── Heatmap: days across, hours down ─────────────────────────────── */
+  function heatmap(host, o) {
+    mountChart(host, (W) => {
+      const m = { t: 4, r: 4, b: 22, l: 40 };
+      const cols = o.days.length, cw = (W - m.l - m.r) / cols, ch = Math.max(8, Math.min(13, cw * 0.8));
+      const H = m.t + ch * 24 + m.b;
+      const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img", "aria-label": o.label }, null);
+      host.appendChild(svg);
+      const g = s("g", { class: "axis" }, svg);
+      [0, 6, 12, 18].forEach((hr) => {
+        s("text", { x: m.l - 8, y: m.t + ch * hr + ch * 0.8, "text-anchor": "end" }, g).textContent =
+          hr === 0 ? "midnight" : hr === 12 ? "noon" : (hr < 12 ? hr + " am" : hr - 12 + " pm");
+      });
+      s("rect", { x: m.l - 2, y: m.t - 1, width: W - m.l - m.r + 4, height: ch * 6 + 2, fill: "none", stroke: "var(--line)", "stroke-dasharray": "2 3", rx: 3 }, svg);
+      o.days.forEach((dstr, c) => {
+        const dd = day(dstr);
+        if (c % 7 === 0 || c === cols - 1) s("text", { x: m.l + cw * c + cw / 2, y: H - 6, "text-anchor": c === cols - 1 ? "end" : "middle" }, g).textContent = fmtDay(dd);
+        for (let hr = 0; hr < 24; hr++) {
+          const v = (o.grid[dstr] && o.grid[dstr][hr]) || 0;
+          const lvl = v === 0 ? 0 : v <= 3 ? 1 : v <= 6 ? 2 : v <= 9 ? 3 : 4;
+          const cell = s("rect", { class: "cell", x: m.l + cw * c + 1, y: m.t + ch * hr + 1, width: Math.max(1, cw - 2), height: Math.max(1, ch - 2), rx: 2, fill: `var(--heat-${lvl})`, tabindex: hr === 0 ? 0 : -1 }, svg);
+          const label = `${fmtDay(dd)}, ${String(hr).padStart(2, "0")}:00`;
+          const on = (e) => {
+            const r = cell.getBoundingClientRect();
+            showTip(e && e.clientX ? e.clientX : r.left, e && e.clientY ? e.clientY : r.top, label,
+              [{ value: v ? `${v * 5} min` : "asleep or off", label: v ? "awake" : "", color: `var(--heat-${Math.max(lvl, 1)})` }]);
+          };
+          cell.addEventListener("pointermove", on); cell.addEventListener("focus", () => on());
+          cell.addEventListener("pointerleave", hideTip); cell.addEventListener("blur", hideTip);
+        }
+      });
+    });
+  }
+
+  function table(cols, rows, cls) {
+    return h("div", { class: "table-wrap" },
+      h("table", { class: cls || null },
+        h("thead", {}, h("tr", {}, cols.map((c) => h("th", { class: c.num ? "num" : null, scope: "col" }, c.label)))),
+        h("tbody", {}, rows.map((r) => h("tr", {}, cols.map((c) => {
+          const v = c.get(r);
+          return h("td", { class: c.num ? "num" : null }, v && v.nodeType ? v : (v ?? "–"));
+        }))))));
+  }
+  function dataTable(cols, rows) {
+    return h("details", { class: "more" }, h("summary", {}, "Show the numbers"), table(cols, rows));
+  }
+  function block(id, title, summary, ...body) {
+    return h("section", { class: "block", id, "aria-labelledby": id + "-h" },
+      h("div", { class: "block-head" }, h("h2", { id: id + "-h" }, title), summary ? h("p", {}, summary) : null),
+      ...body);
+  }
+
+  /* ── No data at all ───────────────────────────────────────────────── */
+  if (!D || !D.coverage || !D.coverage.samples) {
+    document.querySelector(".nav").hidden = true;
+    document.getElementById("foot").hidden = true;
+    app.append(h("div", { class: "nodata" },
+      h("h1", {}, "No health data yet"),
+      h("p", {}, "The background logger records a sample every 5 minutes while your Mac is awake. After a day of normal use, run ",
+        h("code", { class: "mono" }, "mhk ui"), " again to see your first verdict.")));
+    return;
+  }
+
+  /* ── Verdict ──────────────────────────────────────────────────────── */
+  const cov = D.coverage;
+  const verdictText = D.verdict ? D.verdict.text : "";
+  const [vFirst, ...vRest] = verdictText.split(/(?<=\.)\s/);
+  const statusList = h("ul", { class: "status", "aria-label": "Status by area" });
+  const AREA = { battery: "Battery", storage: "Storage", memory: "Memory", cpu: "CPU", sleep: "Sleep" };
+  for (const st of D.status || []) {
+    statusList.append(h("li", {}, icon(st.status), h("span", { class: "area" }, AREA[st.area] || st.area),
+      h("span", { class: "label" }, st.label), h("span", { class: "word" }, WORD[st.status] || "")));
+  }
+  app.append(h("section", { class: "verdict", "aria-labelledby": "verdict-h" },
+    h("p", { class: "eyebrow" }, `${cov.days_logged} days of history · last sample ${ago(cov.minutes_since_last)}`),
+    h("h1", { id: "verdict-h" }, h("b", {}, vFirst || ""), vRest.length ? " " + vRest.join(" ") : ""),
+    statusList));
+
+  /* ── Battery ──────────────────────────────────────────────────────── */
+  {
+    const w = D.battery_wear, weeks = (D.battery_weeks || []).filter((r) => r.health_median != null);
+    const habits = Object.fromEntries((D.battery_habits || []).map((r) => [r.window_name, r]));
+    const recent = habits.last_30_days;
+    const spec = D.params ? D.params.spec_wear_per_cycle : 0.02;
+    const summary = w && w.wear_vs_spec
+      ? `Health is falling about ${n1(w.wear_vs_spec)}× faster than Apple rates its batteries to wear.`
+      : "Battery wear is judged from weekly readings once there are about 6 weeks of them.";
+    const chartHost = h("div", { class: "chart" });
+    const chartCol = h("div", { class: "span-8" }, h("h3", { class: "chart-title" }, "Battery health, weekly median"), chartHost);
+    if (weeks.length >= 2 && w) {
+      const pts = weeks.map((r) => ({ x: day(r.week), y: r.health_median, r }));
+      const ref = weeks.map((r) => ({ x: day(r.week), y: w.health_first - spec * (r.cycles - w.cycles_first) }));
+      const proj = [];
+      if (w.date_at_80) {
+        proj.push({ x: day(w.week_now), y: w.health_now }, { x: day(w.date_at_80), y: 80 });
+        ref.push({ x: day(w.date_at_80), y: w.health_first - spec * (w.cycles_now + w.cycles_to_80 - w.cycles_first) });
+      }
+      const yMin = Math.min(80, ...pts.map((p) => p.y)) - 2;
+      lineChart(chartHost, {
+        label: "Weekly median battery health compared with Apple's rated pace",
+        height: 260, yMin: Math.floor(yMin), yMax: 100, yFmt: (v) => v + "%", rightPad: 96, gapDays: 15,
+        series: [
+          { name: "Your battery", points: pts, color: "var(--series)", width: 2.25, endLabel: proj.length ? null : "Your battery" },
+          { name: "Projection", points: proj, noBreaks: true, color: "var(--series)", dash: true, width: 1.5, endLabel: w.date_at_80 ? `80% ≈ ${MON[day(w.date_at_80).getMonth()]} ${day(w.date_at_80).getFullYear()}` : null },
+          { name: "Apple's rated pace", points: ref, noBreaks: true, color: "var(--ref)", dash: true, width: 1.5, endLabel: "Rated pace", endLabelDy: -2 },
+        ],
+        thresholds: [{ y: 80, label: "80%: Apple's service threshold", short: "80% service threshold" }],
+        tipHead: (p) => `Week of ${fmtDayY(p.x)}`,
+        tipRows: (p, i) => [
+          { value: n1(p.y) + "%", label: "your battery", color: "var(--series)" },
+          { value: n1(ref[i].y) + "%", label: "at Apple's rated pace", color: "var(--ref)", dash: true },
+          { value: n0(p.r.cycles), label: "cycles", color: "transparent" },
+        ],
+      });
+      chartCol.append(h("div", { class: "legend" },
+        h("span", {}, (() => { const i = h("i"); i.style.background = "var(--series)"; return i; })(), "Your battery (dashed: projection)"),
+        h("span", {}, h("i", { class: "dash" }), "Apple's rated pace, 0.02% per cycle")),
+        dataTable([
+          { label: "Week of", get: (r) => fmtDayY(day(r.week)) },
+          { label: "Health", num: true, get: (r) => n1(r.health_median) + "%" },
+          { label: "Cycles", num: true, get: (r) => n0(r.cycles) },
+          { label: "Samples", num: true, get: (r) => n0(r.samples) },
+        ], weeks.slice().reverse()));
+    } else {
+      chartHost.append(emptyChart("Battery readings start building a trend after a few weeks."));
+    }
+    const facts = h("dl", { class: "facts" });
+    if (w) {
+      facts.append(
+        h("div", {}, h("dt", {}, "Health now"), h("dd", {}, n1(w.health_now) + "%", h("small", {}, `from ${n1(w.health_first)}% in ${MON[day(w.week_first).getMonth()]}`))),
+        h("div", {}, h("dt", {}, "Wear per charge cycle"), h("dd", {}, (w.wear_pct_per_cycle ?? 0).toFixed(3) + "%", h("small", {}, `Apple rates ${spec}%, so ${n1(w.wear_vs_spec)}× faster`))),
+        h("div", {}, h("dt", {}, "Charge cycles"), h("dd", {}, n0(w.cycles_now), h("small", {}, `${n1(w.cycles_per_week)} a week lately`))),
+        w.date_at_80 ? h("div", {}, h("dt", {}, "Reaches 80% at this pace"), h("dd", {}, `${MON[day(w.date_at_80).getMonth()]} ${day(w.date_at_80).getFullYear()}`, h("small", {}, `about ${n0(w.cycles_to_80)} more cycles`))) : null);
+    }
+    const side = h("div", { class: "span-4" }, facts);
+    if (recent) {
+      const tips = [];
+      if (recent.days_below_20 >= 4) tips.push(h("span", {}, h("strong", {}, "Shallower discharges help most. "), `It dropped below 20% on ${recent.days_below_20} of the last 30 days; plugging in around 30% is easier on the cells.`));
+      if (recent.hours_full_on_ac >= 60) tips.push(h("span", {}, h("strong", {}, "Less time at 100%. "), `It sat full on the charger for about ${n0(recent.hours_full_on_ac)} hours this month. Optimized Battery Charging or an 80% limit helps on desk days.`));
+      if (!tips.length && w && w.wear_vs_spec > 1.5) tips.push(h("span", {}, "Charging habits look gentle; heat is the other usual cause of fast wear."));
+      side.append(h("div", { class: "advice" },
+        h("div", { class: "soft" }, `Last 30 days: on battery ${n0(recent.on_battery_pct)}% of the time.`),
+        ...tips.map((t) => h("p", { style: "margin-top:8px" }, t))));
+    }
+    app.append(block("battery", "Battery", summary, h("div", { class: "grid" }, chartCol, side)));
+  }
+
+  /* ── Storage ──────────────────────────────────────────────────────── */
+  {
+    const f = D.disk_forecast;
+    const pts = (D.daily || []).filter((r) => r.disk_free_min_gb != null).map((r) => ({ x: day(r.day), y: r.disk_free_min_gb }));
+    let summary = "Free space on the drive that holds your home folder.";
+    if (f && f.free_now_gb != null) {
+      summary = f.weeks_to_floor != null
+        ? `${n0(f.free_now_gb)} GB free and shrinking ${n1(-f.change_gb_per_week)} GB a week: about ${n0(f.weeks_to_floor)} weeks until it is nearly full.`
+        : f.change_gb_per_week > 0.5 ? `${n0(f.free_now_gb)} GB free, recovering from a low of ${n1(f.free_min_gb)} GB on ${fmtDay(day(f.free_min_at))}.`
+        : `${n0(f.free_now_gb)} GB free and holding steady.`;
+    }
+    const chartHost = h("div", { class: "chart" });
+    const left = h("div", { class: "span-7" }, h("h3", { class: "chart-title" }, "Free space, daily low"), chartHost);
+    if (pts.length >= 2) {
+      const yMax = Math.ceil(Math.max(...pts.map((p) => p.y)) * 1.12 / 25) * 25;
+      const low = pts.reduce((a, b) => (b.y < a.y ? b : a));
+      lineChart(chartHost, {
+        label: "Daily minimum free disk space", height: 230, yMin: 0, yMax, yFmt: (v) => v + " GB",
+        series: [{ name: "Free space", points: pts, color: "var(--series)", area: true }],
+        markers: [{ x: low.x, y: low.y, label: `Low ${n1(low.y)} GB, ${fmtDay(low.x)}`, dy: -12 }],
+        thresholds: [{ y: (D.params && D.params.disk_floor_gb) || 10, label: "Nearly full" }],
+        tipHead: (p) => fmtDayY(p.x), tipRows: (p) => [{ value: n1(p.y) + " GB", label: "free at its lowest", color: "var(--series)" }],
+      });
+    } else left.append(emptyChart("Disk readings appear after the first day of logging."));
+    const growth = D.disk_growth || [];
+    const win = growth.some((g) => g.window_name === "since_month") ? "since_month" : "since_last";
+    const rows = growth.filter((g) => g.window_name === win);
+    const right = h("div", { class: "span-5" }, h("h3", { class: "chart-title" }, "What changed in ~/Library"));
+    if (rows.length) {
+      right.append(table([
+        { label: "Folder", get: (r) => r.path.replace(/^Library\//, "") },
+        { label: "Size", num: true, get: (r) => n1(r.size_gb) + " GB" },
+        { label: "Change", num: true, get: (r) => (r.change_gb > 0 ? "+" : "") + n1(r.change_gb) + " GB" },
+      ], rows.slice(0, 8)), h("p", { class: "caption" }, `Weekly snapshots, ${fmtDay(day(rows[0].since))} to ${fmtDay(day(rows[0].until))}. Folders that moved by at least 256 MB.`));
+    } else {
+      right.append(h("p", { class: "soft" }, growth.length === 0 && (D.daily || []).length
+        ? "No folder in ~/Library grew or shrank by more than 256 MB between the last two weekly snapshots."
+        : "Folder sizes appear once two weekly snapshots exist."));
+    }
+    app.append(block("storage", "Storage", summary, h("div", { class: "grid" }, left, right)));
+  }
+
+  /* ── Memory & CPU ─────────────────────────────────────────────────── */
+  {
+    const months = D.monthly || [];
+    const ncpu = (D.params && D.params.ncpu) || 8;
+    const memHost = h("div", { class: "chart" }), cpuHost = h("div", { class: "chart" });
+    const latest = months[months.length - 1];
+    const summary = latest
+      ? `In ${fmtMonth(latest.month)} swap stayed under ${gb(latest.swap_p95_mb)} 95% of the time, and load averaged ${n1(latest.load_avg)} on ${ncpu} cores.`
+      : "";
+    if (months.length) {
+      const maxSwap = Math.max(4096, ...months.map((r) => r.swap_p95_mb || 0));
+      barChart(memHost, {
+        label: "Monthly swap use, 95th percentile", height: 210, yMax: Math.ceil(maxSwap / 1024 / 4) * 4,
+        yFmt: (v) => v + " GB", valFmt: (v) => n1(v) + " GB", valLabel: "swap, 95% of the time under",
+        items: months.map((r) => ({ label: fmtMonth(r.month), short: fmtMonthShort(r.month), value: (r.swap_p95_mb || 0) / 1024,
+          over: (r.swap_p95_mb || 0) > 4096,
+          extra: [{ value: n1(r.swap_over_4gb_pct) + "%", label: "of the time over 4 GB", color: "transparent" }] })),
+        thresholds: [{ y: 4, label: "4 GB" }],
+      });
+    } else memHost.append(emptyChart("Monthly memory figures appear after the first month."));
+    const dailyLoad = (D.daily || []).filter((r) => r.load_avg != null).map((r) => ({ x: day(r.day), y: r.load_avg, r }));
+    if (dailyLoad.length >= 2) {
+      const yMax = Math.max(ncpu, Math.ceil(Math.max(...dailyLoad.map((p) => p.y)) + 1));
+      lineChart(cpuHost, {
+        label: "Average CPU load per day", height: 210, yMin: 0, yMax, yFmt: (v) => v,
+        series: [{ name: "Average load", points: dailyLoad, color: "var(--series)", width: 1.75 }],
+        thresholds: [{ y: ncpu, label: `${ncpu} cores: fully busy` }],
+        tipHead: (p) => fmtDayY(p.x),
+        tipRows: (p) => [{ value: n1(p.y), label: "average load", color: "var(--series)" }, { value: n1(p.r.load_max), label: "peak", color: "transparent" }],
+      });
+    } else cpuHost.append(emptyChart("CPU load appears after the first day of logging."));
+    app.append(block("memory", "Memory & CPU", summary, h("div", { class: "grid" },
+      h("div", { class: "span-6" }, h("h3", { class: "chart-title" }, "Swap, monthly (95% of the time under)"), memHost,
+        h("p", { class: "caption" }, "Swap is memory spilled to disk when RAM runs short. Under a few GB is normal on a 16 GB Mac.")),
+      h("div", { class: "span-6" }, h("h3", { class: "chart-title" }, "CPU load, daily average"), cpuHost,
+        h("p", { class: "caption" }, "Load is how many tasks want the CPU at once. Below the core count, nothing waits.")))));
+  }
+
+  /* ── Nights ───────────────────────────────────────────────────────── */
+  {
+    const hourly = D.hourly || [];
+    const grid = {}; const days = [];
+    for (const r of hourly) { if (!grid[r.day]) { grid[r.day] = {}; days.push(r.day); } grid[r.day][r.hour] = r.samples; }
+    // Fill missing days so the grid has no holes.
+    if (days.length) {
+      const all = []; const d0 = day(days[0]), d1 = day(days[days.length - 1]);
+      for (let d = new Date(d0); d <= d1; d.setDate(d.getDate() + 1)) all.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`);
+      days.splice(0, days.length, ...all);
+    }
+    // "Recently" = the same 4 weeks the map shows.
+    const since = days.length ? days[0] : "";
+    const nights = (D.nights || []).filter((n) => n.awake_minutes >= 30 && n.day >= since);
+    const recentNights = (D.recent && D.recent.awake_nights_7d) ?? 0;
+    const longest = nights.slice().sort((a, b) => b.awake_minutes - a.awake_minutes)[0];
+    const summary = `Awake past midnight on ${recentNights} of the last 7 nights` +
+      (longest ? `. Longest recently: ${fmtDay(day(longest.day))}, ${Math.floor(longest.awake_minutes / 60)} h ${longest.awake_minutes % 60} min, mostly ${longest.top_process}.` : ".");
+    const host = h("div", { class: "chart" });
+    if (days.length) heatmap(host, { label: "Hours the Mac was awake, last 4 weeks", days, grid });
+    else host.append(emptyChart("The awake-hours map fills in over the first few days."));
+    app.append(block("nights", "Nights", summary,
+      h("h3", { class: "chart-title" }, "When the Mac was awake, last 4 weeks"), host,
+      h("div", { class: "legend" },
+        ...[0, 1, 2, 3, 4].map((l) => { const i = h("i", { class: "sq" }); i.style.background = `var(--heat-${l})`; return h("span", {}, i, ["asleep", "a few min", "up to half", "most", "the whole hour"][l]); }),
+        h("span", { class: "muted" }, "Dashed box: midnight to 6 am")),
+      h("p", { class: "caption" }, "Built from logger samples, which only happen while the Mac is awake. A media player or a tab holding audio is the usual reason for long nights.")));
+  }
+
+  /* ── Spikes ───────────────────────────────────────────────────────── */
+  {
+    const sp = (D.spikes || []).slice().reverse();
+    const ncpu = (D.params && D.params.ncpu) || 8;
+    const count = (c) => sp.filter((r) => r.cause === c).length;
+    const CAUSE = { system: "macOS job", app: "Your app", after_wake: "Right after wake", unknown: "Unknown" };
+    const summary = sp.length
+      ? `${sp.length} moments when load passed ${ncpu * 3}. ${count("system")} were macOS's own jobs and ${count("after_wake")} came right after waking; ${count("app")} came from apps you run.`
+      : `No moments when load passed ${ncpu * 3}.`;
+    const cols = [
+      { label: "When", get: (r) => fmtDayY(day(r.ts)) + ", " + r.ts.slice(11, 16) },
+      { label: "Load", num: true, get: (r) => n0(r.load_1m) },
+      { label: "Top process", get: (r) => h("span", { class: "mono" }, r.proc || "unknown") },
+      { label: "Cause", get: (r) => h("span", { class: "tag " + r.cause }, h("i"), CAUSE[r.cause] || r.cause) },
+    ];
+    const body = sp.length ? [table(cols, sp.slice(0, 8))] : [];
+    if (sp.length > 8) body.push(h("details", { class: "more" }, h("summary", {}, `Show all ${sp.length}`), table(cols, sp.slice(8))));
+    body.push(h("p", { class: "caption" }, "macOS jobs (Spotlight, Apple Intelligence model compiles, software updates) and post-wake catch-up are normal and pass on their own."));
+    app.append(block("spikes", "CPU spikes", summary, ...body));
+  }
+
+  /* ── Apps ─────────────────────────────────────────────────────────── */
+  {
+    const tp = D.top_procs || [];
+    const months = [...new Set(tp.map((r) => r.month))].sort();
+    const cur = months[months.length - 1], prev = months[months.length - 2];
+    const monthSamples = Object.fromEntries((D.monthly || []).map((r) => [r.month, r.samples]));
+    function list(metric) {
+      const rows = tp.filter((r) => r.month === cur && r.metric === metric);
+      const prevRank = Object.fromEntries(tp.filter((r) => r.month === prev && r.metric === metric).map((r) => [r.proc, r.rank]));
+      return table([
+        { label: "Process", get: (r) => h("span", { class: "mono" }, r.proc) },
+        { label: "Share of samples", get: (r) => {
+            const pct = 100 * r.samples / (monthSamples[cur] || 1);
+            const fill = h("div", { class: "bar-fill" }); fill.style.width = Math.min(100, pct) + "%";
+            return h("div", { class: "share" }, h("div", { class: "bar-track" }, fill), h("span", { class: "soft" }, n0(pct) + "%"));
+          } },
+        { label: prev ? `vs ${fmtMonthShort(prev)}` : "", get: (r) => !prev ? "" : prevRank[r.proc] == null ? "new" : prevRank[r.proc] > r.rank ? "up" : prevRank[r.proc] < r.rank ? "down" : "same" },
+      ], rows);
+    }
+    const summary = cur ? `Which process was busiest most often in ${fmtMonth(cur)}. Helpers are still listed by their own name for now; per-app and per-tab attribution is coming.` : "";
+    app.append(block("apps", "Apps", summary, cur ? h("div", { class: "grid" },
+      h("div", { class: "span-6" }, h("h3", { class: "chart-title" }, "Most often the top CPU user"), list("cpu")),
+      h("div", { class: "span-6" }, h("h3", { class: "chart-title" }, "Most often the top memory user"), list("mem"))) : emptyChart("App rankings appear after the first day.")));
+  }
+
+  /* ── Month by month ───────────────────────────────────────────────── */
+  {
+    const months = D.monthly || [];
+    const METRICS = [
+      { k: "hours_awake", label: "Hours awake", f: n0, cumulative: true },
+      { k: "load_avg", label: "Average load", f: n1, lowerBetter: true },
+      { k: "swap_p95_mb", label: "Swap, 95% under", f: gb, lowerBetter: true },
+      { k: "swap_over_4gb_pct", label: "Time over 4 GB swap", f: (v) => v == null ? "–" : n1(v) + "%", lowerBetter: true },
+      { k: "pressure_warn_pct", label: "Memory pressure warnings", f: (v) => v == null ? "–" : n1(v) + "%", lowerBetter: true },
+      { k: "gpu_avg", label: "Average GPU use", f: (v) => v == null ? "–" : n0(v) + "%" },
+      { k: "throttled_pct", label: "Time throttled by heat", f: (v) => v == null ? "–" : n1(v) + "%", lowerBetter: true },
+      { k: "battery_health_median", label: "Battery health", f: (v) => v == null ? "–" : n1(v) + "%", higherBetter: true },
+      { k: "cycles_added", label: "Charge cycles added", f: n0, lowerBetter: true, cumulative: true },
+      { k: "disk_free_min_gb", label: "Lowest free disk", f: (v) => v == null ? "–" : n0(v) + " GB", higherBetter: true },
+      { k: "on_ac_pct", label: "Time on the charger", f: (v) => v == null ? "–" : n0(v) + "%" },
+    ];
+    months.forEach((r) => { r.cycles_added = r.cycles_end != null && r.cycles_start != null ? r.cycles_end - r.cycles_start : null; });
+    const last = months[months.length - 1], before = months[months.length - 2];
+    const partial = last && last.month === (D.params && D.params.latest_ts || "").slice(0, 7);
+    function delta(mt) {
+      if (!last || !before || last[mt.k] == null || before[mt.k] == null) return "";
+      if (partial && mt.cumulative) return "month not over";
+      const d = last[mt.k] - before[mt.k];
+      if (mt.f(Math.abs(d)) === mt.f(0)) return "about the same";
+      const better = mt.lowerBetter ? d < 0 : mt.higherBetter ? d > 0 : null;
+      return `${d > 0 ? "▲" : "▼"} ${mt.f(Math.abs(d))}${better == null ? "" : better ? ", better" : ", worse"}`;
+    }
+    const cols = [{ label: "", get: (mt) => mt.label }]
+      .concat(months.map((mo) => ({ label: fmtMonthShort(mo.month), num: true, get: (mt) => mt.f(mo[mt.k]) })))
+      .concat(before ? [{ label: `vs ${fmtMonthShort(before.month)}`, get: (mt) => h("span", { class: "delta" }, delta(mt)) }] : []);
+    app.append(block("months", "Month by month",
+      partial ? `${fmtMonth(last.month)} is still in progress, so totals like hours and cycles are partial.` : "",
+      months.length ? table(cols, METRICS, "months") : emptyChart("Monthly figures appear after the first month.")));
+  }
+
+  /* ── Data ─────────────────────────────────────────────────────────── */
+  {
+    const gaps = D.gaps || [];
+    const inc = D.incidents || [];
+    const byType = {};
+    for (const r of inc) byType[r.type] = (byType[r.type] || 0) + r.n;
+    const incList = Object.entries(byType).sort((a, b) => b[1] - a[1]);
+    app.append(block("data", "Data", `${n0(cov.samples)} samples over ${cov.days_logged} days, ${fmtDayY(day(cov.first_ts))} to ${fmtDayY(day(cov.last_ts))}.`,
+      h("div", { class: "grid" },
+        h("div", { class: "span-6" }, h("h3", { class: "chart-title" }, "Gaps in the record"),
+          gaps.length ? table([
+            { label: "From", get: (r) => fmtDayY(day(r.from_ts)) },
+            { label: "To", get: (r) => fmtDayY(day(r.to_ts)) },
+            { label: "Days", num: true, get: (r) => n1(r.days) },
+          ], gaps) : h("p", { class: "soft" }, "No gaps longer than a day."),
+          h("p", { class: "caption" }, "A gap means the logger did not run: the Mac was off, asleep for a long trip, or the agent was unloaded.")),
+        h("div", { class: "span-6" }, h("h3", { class: "chart-title" }, "Alerts the watcher logged"),
+          incList.length ? table([
+            { label: "Alert", get: (r) => PROC_NICE[r[0]] || r[0] },
+            { label: "Times", num: true, get: (r) => n0(r[1]) },
+          ], incList) : h("p", { class: "soft" }, "No alerts logged.")))));
+  }
+
+  document.getElementById("foot").textContent =
+    `Generated ${D.generated_at} by mhk ui from ~/.mac-healthkit/mhk.db. Everything stays on this Mac. Run mhk ui again to refresh.`;
+})();
+</script>
+</body>
+</html>

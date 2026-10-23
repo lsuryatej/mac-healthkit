@@ -206,7 +206,7 @@ _Exit: every historical row queryable; pre-fix garbage is NULL; row counts match
 **2. Analysis views + JSON export** (1–2 days) ✓ done 2026-10-23: `scripts/lib/analysis.sql`, `mhk export`, `tests/test_db.sh` — rollups, smoothing, wear rate, disk forecast,
 spike classification, verdict text. _Exit: `mhk export --json` reproduces this audit's numbers._
 
-**3. Dashboard** (2–3 days) — `ui/` source (HTML/CSS/JS + SVG chart helpers), `mhk ui`, hourly regen agent.
+**3. Dashboard** (2–3 days) ✓ done 2026-10-23: `ui/dashboard.html`, `mhk ui`, hourly refresh in the logger — `ui/` source (HTML/CSS/JS + SVG chart helpers), `mhk ui`, hourly regen agent.
 _Exit: opens offline in <1 s, all 10 sections render from real data, works in light/dark._
 
 **4. New collectors** (1–2 days) — table above; panels light up as data accrues (empty states explain why).

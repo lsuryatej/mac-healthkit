@@ -317,6 +317,7 @@ main_menu() {
     printf "  ${BWHITE}4${RESET}  Quick fixes             ${DGRAY}safe commands to try now${RESET}\n"
     printf "  ${BWHITE}5${RESET}  Latest Sunday report    ${DGRAY}the auto-generated weekly file${RESET}\n"
     printf "  ${BWHITE}6${RESET}  Doctor                  ${DGRAY}is the pipeline itself healthy?${RESET}\n"
+    printf "  ${BWHITE}7${RESET}  Dashboard               ${DGRAY}months of history in your browser${RESET}\n"
     printf "  ${BWHITE}Q${RESET}  Quit\n"
 
     local choice; choice=$(ask "▶")
@@ -327,6 +328,7 @@ main_menu() {
       4) quick_fixes_menu ;;
       5) run_latest_report ;;
       6) run_doctor ;;
+      7) bash "$SCRIPT_DIR/mac_ui.sh" ;;
       q|Q) echo ""; exit 0 ;;
       *) printf "  ${YELLOW}Type a number from the list above.${RESET}\n" ;;
     esac
@@ -339,13 +341,14 @@ case "${1:-}" in
   "")       ;;
   migrate)  exec bash "$SCRIPT_DIR/mac_migrate.sh" ;;
   export)   shift; exec bash "$SCRIPT_DIR/mac_export.sh" "$@" ;;
+  ui)       shift; exec bash "$SCRIPT_DIR/mac_ui.sh" "$@" ;;
   doctor)   exec bash "$SCRIPT_DIR/mac_doctor.sh" ;;
   check)    shift; exec bash "$SCRIPT_DIR/mac_check.sh" "$@" ;;
   weekly)   shift; exec bash "$SCRIPT_DIR/mac_weekly_report.sh" "$@" ;;
   disk)     exec bash "$SCRIPT_DIR/mac_disk_diff.sh" ;;
   -h|--help|help)
     printf "usage: mhk [command]\n\n"
-    printf "  (none)    interactive menu\n  check     health check now\n  weekly    weekly trend report\n"
+    printf "  (none)    interactive menu\n  ui        open the dashboard\n  check     health check now\n  weekly    weekly trend report\n"
     printf "  disk      disk growth check\n  doctor    pipeline self-check\n  migrate   import CSV history into the database\n"
     printf "  export    all trends and the verdict as JSON (--out FILE)\n"
     exit 0 ;;

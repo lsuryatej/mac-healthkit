@@ -200,6 +200,13 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/db.sh"
     'logger');"
 } 2>/dev/null || true
 
+# ── Keep the dashboard fresh (hourly, only once `mhk ui` has created it) ──────
+# ~0.6 s CPU per rebuild, niced; a bookmarked dashboard is never more than an hour stale.
+DASHBOARD="$MHK_DATA_DIR/dashboard.html"
+if [ -f "$DASHBOARD" ] && [ $(( $(date '+%s') - $(stat -f%m "$DASHBOARD" 2>/dev/null || echo 0) )) -ge 3600 ]; then
+  nice -n 19 bash "$(dirname "${BASH_SOURCE[0]}")/mac_ui.sh" --no-open >/dev/null 2>&1 || true
+fi
+
 # ── Weekly disk snapshot (automatic) ──────────────────────────────────────────
 # mac_disk_diff.sh needs at least two snapshots to be useful, but it only runs
 # when invoked by hand. Take one snapshot per week here so the diff always has

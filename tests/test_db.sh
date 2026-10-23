@@ -70,5 +70,13 @@ check "thin data says it is still collecting" "Collecting data" "$(printf '%s' "
 check "spike from a macOS daemon is tagged system" "system" "$(printf '%s' "$json" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["spikes"][0]["cause"])')"
 check "disk growth sees the 1 GB shrink" "-1.0" "$(printf '%s' "$json" | python3 -I -c 'import json,sys; print([g["change_gb"] for g in json.load(sys.stdin)["disk_growth"] if g["path"].endswith("Support")][0])')"
 
+echo "dashboard"
+bash "$REPO/scripts/mac_ui.sh" --no-open --out "$T/dash.html" >/dev/null
+check "data inlined, placeholder gone" "0" "$(grep -c '__MHK_DATA__' "$T/dash.html" || true)"
+check "inlined JSON is the export" "Collecting data" "$(sed -n 's/.*const MHK_DATA = \(.*\);<\/script>.*/\1/p' "$T/dash.html" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["verdict"]["text"].split(":")[0])')"
+check "no external requests" "0" "$(grep -cE '(src|href)="https?://' "$T/dash.html" || true)"
+MHK_DB="$T/none.db" bash "$REPO/scripts/mac_ui.sh" --no-open --out "$T/empty.html" >/dev/null
+check "no database gives the no-data page" "1" "$(grep -c 'const MHK_DATA = null;' "$T/empty.html")"
+
 echo
 [ "$FAILS" -eq 0 ] && echo "all passed" || { echo "$FAILS failed"; exit 1; }
