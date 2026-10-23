@@ -178,6 +178,28 @@ printf '"%s",%s,%s,%s,%s,%s,%s,%s,"%s",%s,"%s",%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' 
   "${batt_cycles:-N/A}" \
   >> "$LOG_FILE"
 
+# ── Also write the sample to SQLite (v2 store) ────────────────────────────────
+# The CSV stays the source of truth during the transition; a database hiccup
+# must never cost a CSV row, so failures here are swallowed.
+# shellcheck source=lib/db.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/db.sh"
+{
+  [ -f "$MHK_DB" ] || mhk_db_init
+  _ps=$power_source; case "$_ps" in ac|battery) ;; *) _ps="" ;; esac
+  mhk_sql "INSERT OR IGNORE INTO samples VALUES (
+    $(mhk_sqlstr "$TIMESTAMP"),
+    $(mhk_sqlnum "${LOAD_1M:-}"), $(mhk_sqlnum "${LOAD_5M:-}"), $(mhk_sqlnum "${LOAD_15M:-}"),
+    $(mhk_sqlnum "$mem_free_pct"), $(mhk_sqlnum "$swap_used_mb"), $(mhk_sqlnum "$swap_out_total"),
+    $(mhk_sqlnum "$compressed_pages"),
+    $(mhk_sqlstr "${TOP_CPU_CMD:-}"), $(mhk_sqlnum "${TOP_CPU_PCT:-}"),
+    $(mhk_sqlstr "${TOP_MEM_CMD:-}"), $(mhk_sqlnum "${TOP_MEM_MB:-}"),
+    $(mhk_sqlnum "$gpu_util_pct"), $(mhk_sqlnum "${thermal_level:-}"),
+    $(mhk_sqlnum "$battery_pct"), $(mhk_sqlnum "$battery_health_pct"),
+    $(mhk_sqlnum "$disk_free_gb"), $(mhk_sqlstr "$_ps"),
+    $(mhk_sqlnum "$mem_pressure_level"), $(mhk_sqlnum "${batt_cycles:-}"),
+    'logger');"
+} 2>/dev/null || true
+
 # ── Weekly disk snapshot (automatic) ──────────────────────────────────────────
 # mac_disk_diff.sh needs at least two snapshots to be useful, but it only runs
 # when invoked by hand. Take one snapshot per week here so the diff always has

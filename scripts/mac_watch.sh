@@ -9,6 +9,8 @@ STATE_DIR="$HOME/.mac-healthkit"
 STATE_FILE="$STATE_DIR/watch_state.txt"
 EVENTS_FILE="$STATE_DIR/logs/events.csv"
 DEBOUNCE_MINUTES=30
+# shellcheck source=lib/db.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/db.sh"
 
 mkdir -p "$STATE_DIR" "$STATE_DIR/logs"
 touch "$STATE_FILE"
@@ -48,11 +50,15 @@ send_notification() {
 # Persist every fired alert so the weekly report can show an incident history.
 # Notifications evaporate; this is the paper trail.
 log_event() {
-  local type="$1" detail="$2"
+  local type="$1" detail="$2" ts
+  ts=$(date '+%Y-%m-%d %H:%M:%S')
   # Strip quotes/commas so the CSV stays parseable
   detail=$(echo "$detail" | tr -d '",' )
-  printf '"%s",%s,"%s"\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$type" "$detail" \
-    >> "$EVENTS_FILE"
+  printf '"%s",%s,"%s"\n' "$ts" "$type" "$detail" >> "$EVENTS_FILE"
+  # Mirror into SQLite (v2 store); never let it break the watcher
+  { [ -f "$MHK_DB" ] || mhk_db_init
+    mhk_sql "INSERT OR IGNORE INTO events VALUES ($(mhk_sqlstr "$ts"), $(mhk_sqlstr "$type"), coalesce($(mhk_sqlstr "$detail"), ''));"
+  } 2>/dev/null || true
 }
 
 # ── [1] Load average > 6 ─────────────────────────────────────────────────────

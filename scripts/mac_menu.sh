@@ -334,5 +334,21 @@ main_menu() {
 }
 
 # ── Entry point ───────────────────────────────────────────────────────────────
+# `mhk <command>` runs one tool directly; plain `mhk` opens the menu.
+case "${1:-}" in
+  "")       ;;
+  migrate)  exec bash "$SCRIPT_DIR/mac_migrate.sh" ;;
+  doctor)   exec bash "$SCRIPT_DIR/mac_doctor.sh" ;;
+  check)    shift; exec bash "$SCRIPT_DIR/mac_check.sh" "$@" ;;
+  weekly)   shift; exec bash "$SCRIPT_DIR/mac_weekly_report.sh" "$@" ;;
+  disk)     exec bash "$SCRIPT_DIR/mac_disk_diff.sh" ;;
+  -h|--help|help)
+    printf "usage: mhk [command]\n\n"
+    printf "  (none)    interactive menu\n  check     health check now\n  weekly    weekly trend report\n"
+    printf "  disk      disk growth check\n  doctor    pipeline self-check\n  migrate   import CSV history into the database\n"
+    exit 0 ;;
+  *) printf "mhk: unknown command '%s' (try: mhk help)\n" "$1" >&2; exit 1 ;;
+esac
+
 detect_context
 main_menu

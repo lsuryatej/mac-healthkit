@@ -127,7 +127,29 @@ fi
 if command -v mhk >/dev/null 2>&1; then
   ok "mhk command is installed ($(command -v mhk))"
 else
-  warn "mhk command not found — to reinstall: sudo bash install/install.sh (or re-run the installer)"
+  if [ -x "$HOME/.local/bin/mhk" ]; then
+    warn "mhk is installed at ~/.local/bin/mhk but that folder is not on your PATH — add: export PATH=\"\$HOME/.local/bin:\$PATH\" to ~/.zshrc"
+  else
+    warn "mhk command not found — re-run: bash install/install.sh (no sudo needed)"
+  fi
+fi
+
+# ── [9] SQLite store (v2) ─────────────────────────────────────────────────────
+# shellcheck source=lib/db.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/db.sh"
+if [ ! -f "$MHK_DB" ]; then
+  warn "No database yet — import your history once with: mhk migrate"
+elif ! _db_ver=$(mhk_sql "SELECT value FROM meta WHERE key='db_schema_version';" 2>/dev/null); then
+  fail "Database at $MHK_DB can't be read — move it aside and run: mhk migrate"
+else
+  _db_rows=$(mhk_sql "SELECT count(*) FROM samples;")
+  _db_last=$(mhk_sql "SELECT max(ts) FROM samples;")
+  _csv_last=$(tail -1 "$LOG_FILE" 2>/dev/null | cut -d',' -f1 | tr -d '"')
+  if [ -n "$_csv_last" ] && [ "$_db_last" != "$_csv_last" ]; then
+    warn "Database is behind the CSV (DB latest ${_db_last:-none}, CSV latest $_csv_last) — run: mhk migrate"
+  else
+    ok "Database in sync (schema v${_db_ver}, ${_db_rows} samples, latest ${_db_last})"
+  fi
 fi
 
 # ── Verdict ───────────────────────────────────────────────────────────────────

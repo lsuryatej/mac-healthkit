@@ -46,10 +46,12 @@ if [[ "${1:-}" == "--uninstall" ]]; then
     fi
   done
 
-  if [ -f "/usr/local/bin/mhk" ]; then
-    rm -f "/usr/local/bin/mhk"
-    echo -e "  ${GREEN}✓${RESET} Removed: /usr/local/bin/mhk"
-  fi
+  for mhk_bin in "/usr/local/bin/mhk" "$HOME/.local/bin/mhk"; do
+    if [ -f "$mhk_bin" ]; then
+      rm -f "$mhk_bin" 2>/dev/null && echo -e "  ${GREEN}✓${RESET} Removed: $mhk_bin" \
+        || echo -e "  ${YELLOW}▲${RESET} Could not remove $mhk_bin (needs admin): sudo rm $mhk_bin"
+    fi
+  done
 
   echo ""
   echo -e "  ${YELLOW}Note:${RESET} Your log data is kept at $DATA_DIR"
@@ -76,6 +78,7 @@ SCRIPTS=(
   "$REPO_ROOT/scripts/mac_watch.sh"
   "$REPO_ROOT/scripts/mac_doctor.sh"
   "$REPO_ROOT/scripts/mac_report_gen.sh"
+  "$REPO_ROOT/scripts/mac_migrate.sh"
   "$REPO_ROOT/personas/engineer.sh"
   "$REPO_ROOT/personas/plaintext.sh"
   "$REPO_ROOT/personas/girlypop.sh"
@@ -100,21 +103,36 @@ if [ ! -f "$DATA_DIR/config" ]; then
 fi
 
 # ── Install mhk command ───────────────────────────────────────────────────────
-# /usr/local/bin is root-owned on a stock Mac — writing without sudo fails,
-# which previously aborted the whole install (set -e). Try, fall back politely.
-MHK_BIN="/usr/local/bin/mhk"
-if { mkdir -p /usr/local/bin && cat > "$MHK_BIN" <<WRAPPER
+# /usr/local/bin is root-owned on a stock Mac, so writing there without sudo
+# fails. Fall back to ~/.local/bin, which needs no admin rights.
+write_mhk() {
+  mkdir -p "$(dirname "$1")" && cat > "$1" <<WRAPPER
 #!/usr/bin/env bash
 exec "${REPO_ROOT}/scripts/mac_menu.sh" "\$@"
 WRAPPER
-chmod +x "$MHK_BIN"; } 2>/dev/null; then
-  echo -e "  ${GREEN}✓${RESET} Installed command: mhk → $MHK_BIN"
+  chmod +x "$1"
+}
+MHK_BIN="/usr/local/bin/mhk"
+if ! write_mhk "$MHK_BIN" 2>/dev/null; then
+  MHK_BIN="$HOME/.local/bin/mhk"
+  write_mhk "$MHK_BIN"
+fi
+echo -e "  ${GREEN}✓${RESET} Installed command: mhk → $MHK_BIN"
+case ":$PATH:" in
+  *":$(dirname "$MHK_BIN"):"*) ;;
+  *)
+    echo -e "  ${YELLOW}▲${RESET} $(dirname "$MHK_BIN") is not on your PATH yet. Add it once with:"
+    echo ""
+    echo "      echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.zshrc && source ~/.zshrc"
+    echo ""
+    ;;
+esac
+
+# ── Database: import any existing CSV history (idempotent, ~1 s) ─────────────
+if bash "$REPO_ROOT/scripts/mac_migrate.sh" >/dev/null 2>&1; then
+  echo -e "  ${GREEN}✓${RESET} Database ready: $DATA_DIR/mhk.db"
 else
-  echo -e "  ${YELLOW}▲${RESET} Could not write $MHK_BIN (needs admin). To enable the 'mhk' command, run:"
-  echo ""
-  echo "      sudo bash -c 'printf \"#!/usr/bin/env bash\\nexec \\\"${REPO_ROOT}/scripts/mac_menu.sh\\\" \\\"\\\$@\\\"\\n\" > $MHK_BIN && chmod +x $MHK_BIN'"
-  echo ""
-  echo "    Everything else still works — launch with: bash ${REPO_ROOT}/scripts/mac_menu.sh"
+  echo -e "  ${YELLOW}▲${RESET} Database import failed — run 'mhk migrate' to see why (CSV logging still works)"
 fi
 
 # Create LaunchAgents dir if needed

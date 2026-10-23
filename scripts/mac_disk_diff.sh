@@ -50,8 +50,11 @@ parse_snapshot() {
   awk '{
     size=$1
     # path = everything after the size column (paths may contain spaces,
-    # e.g. "Application Support" — $2 alone would truncate and collide)
-    path=$0; sub(/^[^[:space:]]+[[:space:]]+/, "", path)
+    # e.g. "Application Support" — $2 alone would truncate and collide).
+    # du right-aligns sizes (" 39G"), so strip leading blanks first — otherwise
+    # the size stays glued to the path, no path ever matches the previous
+    # snapshot, and every folder reports its full size as growth.
+    path=$0; sub(/^[[:space:]]+/, "", path); sub(/^[^[:space:]]+[[:space:]]+/, "", path)
     # strip trailing slash
     sub(/\/$/, "", path)
     # convert to KB for numeric comparison

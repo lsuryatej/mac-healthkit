@@ -1,0 +1,55 @@
+-- mac-healthkit SQLite schema (v1 of the database; CSV schema v3 maps onto it).
+-- Applied idempotently by mhk_db_init in scripts/lib/db.sh.
+-- Timestamps are local time, 'YYYY-MM-DD HH:MM:SS', so they sort and compare as text.
+-- Unknown or untrustworthy values are stored as NULL, never as 'N/A' or 0.
+
+PRAGMA journal_mode = WAL;
+
+CREATE TABLE IF NOT EXISTS meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT
+);
+
+-- One row per logger run (every 5 minutes while the Mac is awake).
+CREATE TABLE IF NOT EXISTS samples (
+  ts                  TEXT PRIMARY KEY,
+  load_1m             REAL,
+  load_5m             REAL,
+  load_15m            REAL,
+  mem_free_pct        REAL,     -- memory_pressure "free percentage"
+  swap_used_mb        INTEGER,
+  swap_out_total      INTEGER,  -- cumulative since boot
+  compressed_pages    INTEGER,
+  top_cpu_proc        TEXT,
+  top_cpu_pct         REAL,
+  top_mem_proc        TEXT,
+  top_mem_mb          INTEGER,
+  gpu_util_pct        REAL,
+  thermal_level       INTEGER,
+  battery_pct         REAL,
+  battery_health_pct  REAL,     -- NominalChargeCapacity / DesignCapacity
+  disk_free_gb        REAL,
+  power_source        TEXT,     -- 'ac' | 'battery'
+  mem_pressure_level  INTEGER,  -- 1 normal, 2 warn, 4 critical
+  battery_cycle_count INTEGER,
+  source              TEXT      -- 'csv-v1' | 'csv-v2' | 'csv-v3' | 'logger'
+) WITHOUT ROWID;
+
+-- Alerts raised by the watcher.
+CREATE TABLE IF NOT EXISTS events (
+  ts     TEXT NOT NULL,
+  type   TEXT NOT NULL,
+  detail TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (ts, type, detail)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS events_by_type ON events (type, ts);
+
+-- Weekly `du` of ~/Library subfolders. path is relative to $HOME, e.g. 'Library/Caches'.
+CREATE TABLE IF NOT EXISTS disk_snapshots (
+  taken_on TEXT NOT NULL,     -- 'YYYY-MM-DD'
+  path     TEXT NOT NULL,
+  kb       INTEGER NOT NULL,
+  PRIMARY KEY (taken_on, path)
+) WITHOUT ROWID;
+
+INSERT OR IGNORE INTO meta (key, value) VALUES ('db_schema_version', '1');
