@@ -29,11 +29,11 @@ fail() { printf "  ${RED}✕${RESET}  %s\n" "$1";   PROBLEMS=$(( PROBLEMS + 1 ))
 printf "\n${PURPLE}  mac-healthkit doctor${RESET}  ${DGRAY}$(date '+%a %b %-d  ·  %H:%M')${RESET}\n\n"
 
 # ── [1] launchd agents loaded ─────────────────────────────────────────────────
-for label in com.machealthkit.logger com.machealthkit.watch com.machealthkit.report; do
+for label in com.machealthkit.logger com.machealthkit.watch com.machealthkit.report com.machealthkit.leak; do
   if launchctl list 2>/dev/null | grep -q "$label"; then
     ok "launchd agent loaded: $label"
   else
-    if [ "$label" = "com.machealthkit.report" ]; then
+    if [ "$label" = "com.machealthkit.report" ] || [ "$label" = "com.machealthkit.leak" ]; then
       warn "Agent not loaded: $label — weekly reports won't auto-generate. Re-run install/install.sh"
     else
       fail "Agent not loaded: $label — re-run install/install.sh"
@@ -87,7 +87,7 @@ if [ -f "$LOG_FILE" ]; then
 fi
 
 # ── [5] Error logs ────────────────────────────────────────────────────────────
-for errlog in /tmp/com.machealthkit.logger.err /tmp/com.machealthkit.watch.err /tmp/com.machealthkit.report.err; do
+for errlog in /tmp/com.machealthkit.logger.err /tmp/com.machealthkit.watch.err /tmp/com.machealthkit.report.err /tmp/com.machealthkit.leak.err; do
   [ -f "$errlog" ] || continue
   _sz=$(stat -f%z "$errlog" 2>/dev/null || echo 0)
   if [ "$_sz" -lt 10240 ]; then

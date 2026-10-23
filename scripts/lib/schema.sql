@@ -52,4 +52,44 @@ CREATE TABLE IF NOT EXISTS disk_snapshots (
   PRIMARY KEY (taken_on, path)
 ) WITHOUT ROWID;
 
+-- Per-app roll-up, written by the logger alongside each sample (db schema 2).
+-- Only the busiest apps are kept per sample: top 5 by CPU, memory and energy.
+-- cpu_pct is % of one core averaged over the interval since the previous
+-- sample (Activity Monitor's convention); NULL when the Mac slept in between.
+-- mem_mb is phys_footprint (or RSS when the probe helper isn't available).
+-- energy is the kernel's billed-energy rate in relative units: compare apps,
+-- don't read it as watts.
+CREATE TABLE IF NOT EXISTS app_samples (
+  ts            TEXT NOT NULL,
+  app           TEXT NOT NULL,
+  procs         INTEGER,
+  cpu_pct       REAL,
+  mem_mb        INTEGER,
+  energy        REAL,
+  wakeups_per_s REAL,
+  PRIMARY KEY (ts, app)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS app_samples_by_app ON app_samples (app, ts);
+
+-- Runaway-memory findings from the leak detector (db schema 2).
+-- kind: 'growing' (steady climb) or 'huge' (very large regardless of trend).
+-- tab_* are filled only when tab names are turned on (`mhk tabs on`);
+-- tab_method says how the tab was identified: 'js-heap' (measured) or
+-- 'history-match' (renderer start time matched a page visit: likely, not certain).
+CREATE TABLE IF NOT EXISTS leaks (
+  ts         TEXT NOT NULL,
+  pid        INTEGER NOT NULL,
+  app        TEXT,
+  process    TEXT,
+  kind       TEXT,
+  mem_mb     INTEGER,
+  growth_mb  INTEGER,
+  minutes    INTEGER,
+  tab_title  TEXT,
+  tab_url    TEXT,
+  tab_method TEXT,
+  PRIMARY KEY (ts, pid)
+) WITHOUT ROWID;
+
 INSERT OR IGNORE INTO meta (key, value) VALUES ('db_schema_version', '1');
+UPDATE meta SET value = '2' WHERE key = 'db_schema_version' AND CAST(value AS INTEGER) < 2;

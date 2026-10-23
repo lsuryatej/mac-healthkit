@@ -173,6 +173,7 @@ core), no resident process, no wakes from sleep.**
 | Disk snapshot (`du`), agent/Electron/Spotlight scans | weekly | ~9 s | ~0.05 s |
 | Tab attribution (AppleScript) | only when a leak is flagged | ~1–3 s per incident | ~0 |
 | **v2 total** | | | **≈ 7.5 s (≈0.2% of one core, ≈0.02% of the chip)** |
+| *Measured after 4b:* logger 0.44 s ×12, leak 0.07 s ×30, watcher 0.31 s ×4 (now 15 min), dashboard 0.6 s every 3 h | | | **≈ 8.8 s** |
 
 For scale: keeping Activity Monitor open costs about 6% of a core continuously, roughly 30× more.
 
@@ -211,7 +212,7 @@ _Exit: opens offline in <1 s, all 10 sections render from real data, works in li
 
 **4. New collectors** (1–2 days) — table above; panels light up as data accrues (empty states explain why).
 
-**4b. Attribution engine** (2–3 days): app roll-up (Layer 1) first, since it fixes every existing panel;
+**4b. Attribution engine** (2–3 days) ✓ done 2026-10-23: `helpers/mhk-probe.c` (phys_footprint, CPU ns, billed energy, wakeups via libproc; ps fallback), `scripts/lib/procs.sh` app roll-up → `app_samples`, `scripts/mac_leak.sh` + `com.machealthkit.leak` (2 min) → `leaks`, `scripts/lib/tabs.sh` + `mhk tabs on [--js]`. Still to verify on a real runaway tab: whether `execute javascript` reloads discarded tabs (JS is off unless `--js`); Dia `start trace` spike not done. app roll-up (Layer 1) first, since it fixes every existing panel;
 then the leak detector; then opt-in tab attribution for Arc/Dia with permission onboarding; a spike on Dia
 tracing. _Exit: a synthetic leaking tab (a test page that allocates steadily) is named correctly within 5 min._
 

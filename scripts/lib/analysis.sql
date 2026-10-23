@@ -383,3 +383,33 @@ SELECT
          ELSE 'CPU and memory are comfortable.' END
   END AS verdict
 FROM s;
+
+-- ── Apps (per-app roll-up from app_samples, db schema 2) ─────────────────────
+-- CPU time: each sample's cpu_pct covers the ~5 minutes before it, so
+-- sum(cpu_pct) / 100 / 12 = CPU-hours (one core fully busy for an hour = 1).
+-- Only apps in a sample's top 5 are stored, so small apps are slightly undercounted.
+CREATE TEMP VIEW a_apps_monthly AS
+WITH m AS (
+  SELECT substr(ts, 1, 7) AS month, app,
+    sum(cpu_pct) / 100.0 / 12            AS cpu_hours,
+    avg(mem_mb)                          AS mem_avg_mb,
+    max(mem_mb)                          AS mem_peak_mb,
+    sum(energy)                          AS energy,
+    avg(wakeups_per_s)                   AS wakeups_avg,
+    count(*)                             AS samples
+  FROM main.app_samples GROUP BY month, app
+),
+tot AS (SELECT month, sum(energy) AS energy_total FROM m GROUP BY month)
+SELECT m.month, m.app,
+  round(m.cpu_hours, 2)                                       AS cpu_hours,
+  round(m.mem_avg_mb)                                         AS mem_avg_mb,
+  m.mem_peak_mb,
+  round(100.0 * m.energy / nullif(tot.energy_total, 0), 1)    AS energy_share_pct,
+  round(m.wakeups_avg, 1)                                     AS wakeups_per_s,
+  m.samples,
+  row_number() OVER (PARTITION BY m.month ORDER BY m.cpu_hours DESC) AS cpu_rank
+FROM m JOIN tot USING (month)
+ORDER BY m.month, cpu_rank;
+
+CREATE TEMP VIEW a_apps_coverage AS
+SELECT min(ts) AS first_ts, max(ts) AS last_ts, count(DISTINCT ts) AS samples FROM main.app_samples;

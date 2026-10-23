@@ -28,6 +28,9 @@ if [ ! -f "$MHK_DB" ]; then
 fi
 mhk_db_init
 mhk_sql "INSERT OR REPLACE INTO meta VALUES ('ncpu', '$(sysctl -n hw.ncpu 2>/dev/null || echo 8)');"
+# Mirror the tab-naming setting so the dashboard can say whether it's on.
+_tabs=$(awk -F= '$1 == "tab_attribution" { v = $2 } END { print v + 0 }' "$MHK_DATA_DIR/config" 2>/dev/null || echo 0)
+mhk_sql "INSERT OR REPLACE INTO meta VALUES ('tab_attribution', '${_tabs:-0}');"
 
 TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/mhk_export.XXXXXX")
 trap 'rm -rf "$TMP_DIR"' EXIT
@@ -52,6 +55,10 @@ SECTIONS=(
   "incidents|array|SELECT * FROM a_incidents"
   "gaps|array|SELECT * FROM a_gaps"
   "recent|object|SELECT * FROM a_recent LIMIT 1"
+  "apps|array|SELECT * FROM a_apps_monthly WHERE month >= (SELECT substr(date(max(ts), '-1 month'), 1, 7) FROM main.app_samples) AND (cpu_rank <= 12 OR mem_peak_mb >= 1024)"
+  "apps_coverage|object|SELECT * FROM a_apps_coverage LIMIT 1"
+  "leaks|array|SELECT * FROM main.leaks WHERE ts >= datetime((SELECT latest_ts FROM a_params), '-60 days') ORDER BY ts DESC LIMIT 50"
+  "settings|object|SELECT (SELECT value FROM main.meta WHERE key = 'tab_attribution') AS tab_attribution, (SELECT count(*) FROM main.leaks) AS leaks_ever LIMIT 1"
 )
 
 # One sqlite3 session: read the analysis once, write each section to its own file.

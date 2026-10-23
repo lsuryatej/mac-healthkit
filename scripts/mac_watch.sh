@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # mac_watch.sh — Passive background alerter via macOS notifications
-# Runs every 10 minutes via launchd. Sends native notifications on threshold breach.
+# Runs every 15 minutes via launchd (runaway memory is the leak detector's job, every 2 min). Sends native notifications on threshold breach.
 # Part of mac-healthkit: https://github.com/yourusername/mac-healthkit
 # License: GPL-3.0
 set -euo pipefail

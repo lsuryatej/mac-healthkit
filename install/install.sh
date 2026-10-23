@@ -18,9 +18,11 @@ LAUNCH_AGENTS_DIR="$HOME/Library/LaunchAgents"
 LOGGER_PLIST_NAME="com.machealthkit.logger.plist"
 WATCH_PLIST_NAME="com.machealthkit.watch.plist"
 REPORT_PLIST_NAME="com.machealthkit.report.plist"
+LEAK_PLIST_NAME="com.machealthkit.leak.plist"
 LOGGER_PLIST_DEST="$LAUNCH_AGENTS_DIR/$LOGGER_PLIST_NAME"
 WATCH_PLIST_DEST="$LAUNCH_AGENTS_DIR/$WATCH_PLIST_NAME"
 REPORT_PLIST_DEST="$LAUNCH_AGENTS_DIR/$REPORT_PLIST_NAME"
+LEAK_PLIST_DEST="$LAUNCH_AGENTS_DIR/$LEAK_PLIST_NAME"
 
 DATA_DIR="$HOME/.mac-healthkit"
 LOG_DIR="$DATA_DIR/logs"
@@ -32,14 +34,14 @@ if [[ "${1:-}" == "--uninstall" ]]; then
   echo -e "${BOLD}${CYAN}mac-healthkit / Uninstall${RESET}"
   echo "────────────────────────────────────────"
 
-  for label in "com.machealthkit.logger" "com.machealthkit.watch" "com.machealthkit.report"; do
+  for label in "com.machealthkit.logger" "com.machealthkit.watch" "com.machealthkit.report" "com.machealthkit.leak"; do
     if launchctl list | grep -q "$label" 2>/dev/null; then
       launchctl unload "$LAUNCH_AGENTS_DIR/${label}.plist" 2>/dev/null || true
       echo -e "  ${GREEN}✓${RESET} Unloaded launchd agent: $label"
     fi
   done
 
-  for plist in "$LOGGER_PLIST_DEST" "$WATCH_PLIST_DEST" "$REPORT_PLIST_DEST"; do
+  for plist in "$LOGGER_PLIST_DEST" "$WATCH_PLIST_DEST" "$REPORT_PLIST_DEST" "$LEAK_PLIST_DEST"; do
     if [ -f "$plist" ]; then
       rm -f "$plist"
       echo -e "  ${GREEN}✓${RESET} Removed: $plist"
@@ -81,6 +83,8 @@ SCRIPTS=(
   "$REPO_ROOT/scripts/mac_migrate.sh"
   "$REPO_ROOT/scripts/mac_export.sh"
   "$REPO_ROOT/scripts/mac_ui.sh"
+  "$REPO_ROOT/scripts/mac_leak.sh"
+  "$REPO_ROOT/scripts/mac_tabs.sh"
   "$REPO_ROOT/personas/engineer.sh"
   "$REPO_ROOT/personas/plaintext.sh"
   "$REPO_ROOT/personas/girlypop.sh"
@@ -155,8 +159,20 @@ sed "s|INSTALL_PATH_PLACEHOLDER|${REPO_ROOT}|g" \
   "$SCRIPT_DIR/$REPORT_PLIST_NAME" > "$REPORT_PLIST_DEST"
 echo -e "  ${GREEN}✓${RESET} Installed: $REPORT_PLIST_DEST"
 
+# ── Install leak-detector plist ───────────────────────────────────────────────
+sed "s|INSTALL_PATH_PLACEHOLDER|${REPO_ROOT}|g" \
+  "$SCRIPT_DIR/$LEAK_PLIST_NAME" > "$LEAK_PLIST_DEST"
+echo -e "  ${GREEN}✓${RESET} Installed: $LEAK_PLIST_DEST"
+
+# ── Process probe (optional; falls back to ps without a compiler) ─────────────
+if bash -c "source '$REPO_ROOT/scripts/lib/procs.sh' && mhk_probe_ensure"; then
+  echo -e "  ${GREEN}✓${RESET} Built process probe: $DATA_DIR/bin/mhk-probe (exact memory, CPU and energy per app)"
+else
+  echo -e "  ${YELLOW}▲${RESET} No C compiler found; using ps instead (memory reads lower for compressed apps). Install Xcode Command Line Tools for exact numbers."
+fi
+
 # ── Load launchd agents ───────────────────────────────────────────────────────
-for plist_dest in "$LOGGER_PLIST_DEST" "$WATCH_PLIST_DEST" "$REPORT_PLIST_DEST"; do
+for plist_dest in "$LOGGER_PLIST_DEST" "$WATCH_PLIST_DEST" "$REPORT_PLIST_DEST" "$LEAK_PLIST_DEST"; do
   label=$(basename "$plist_dest" .plist)
   # Unload first if already running (idempotent reinstall)
   launchctl unload "$plist_dest" 2>/dev/null || true
@@ -177,7 +193,9 @@ echo ""
 echo "  That's it. The interactive menu will guide you from there."
 echo ""
 echo "  Background logger runs every 5 min automatically (launchd)."
-echo "  Background watcher alerts via macOS notifications every 10 min (launchd)."
+echo "  Background watcher alerts via macOS notifications every 15 min (launchd)."
+echo "  Leak detector checks for runaway memory every 2 min and names the app (launchd)."
+echo "  To also name the browser tab: mhk tabs on"
 echo "  Weekly report generates automatically every Sunday at 7 pm and opens itself."
 echo ""
 echo "  Log data: $LOG_DIR/health.csv"

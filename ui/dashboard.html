@@ -818,10 +818,73 @@ footer { max-width: 1120px; margin: 0 auto; padding: 24px; color: var(--ink-3); 
         { label: prev ? `vs ${fmtMonthShort(prev)}` : "", get: (r) => !prev ? "" : prevRank[r.proc] == null ? "new" : prevRank[r.proc] > r.rank ? "up" : prevRank[r.proc] < r.rank ? "down" : "same" },
       ], rows);
     }
-    const summary = cur ? `Which process was busiest most often in ${fmtMonth(cur)}. Helpers are still listed by their own name for now; per-app and per-tab attribution is coming.` : "";
-    app.append(block("apps", "Apps", summary, cur ? h("div", { class: "grid" },
-      h("div", { class: "span-6" }, h("h3", { class: "chart-title" }, "Most often the top CPU user"), list("cpu")),
-      h("div", { class: "span-6" }, h("h3", { class: "chart-title" }, "Most often the top memory user"), list("mem"))) : emptyChart("App rankings appear after the first day.")));
+    const legacy = cur ? h("div", { class: "grid" },
+      h("div", { class: "span-6" }, h("h3", { class: "chart-title" }, "Most often the top CPU process"), list("cpu")),
+      h("div", { class: "span-6" }, h("h3", { class: "chart-title" }, "Most often the top memory process"), list("mem"))) : null;
+
+    // Per-app roll-up (helpers counted under their app). Started later than the
+    // rest of the history, so it says when it began and falls back gracefully.
+    const ac = D.apps_coverage || {};
+    const apps = D.apps || [];
+    const aMonths = [...new Set(apps.map((r) => r.month))].sort();
+    const aCur = aMonths[aMonths.length - 1], aPrev = aMonths[aMonths.length - 2];
+    const prevByApp = Object.fromEntries(apps.filter((r) => r.month === aPrev).map((r) => [r.app, r]));
+    const cpuTime = (hrs) => hrs == null ? "–" : hrs < 1 ? `${Math.round(hrs * 60)} min` : `${n1(hrs)} h`;
+    const mb = (v) => v == null ? "–" : v >= 1024 ? `${n1(v / 1024)} GB` : `${n0(v)} MB`;
+    const body = [];
+    let summary;
+    if ((ac.samples || 0) >= 12 && aCur) {
+      const rows = apps.filter((r) => r.month === aCur && ((r.cpu_hours || 0) >= 0.02 || (r.mem_peak_mb || 0) >= 500)).slice(0, 12);
+      const topCpu = rows[0], topMem = rows.slice().sort((a, b) => (b.mem_peak_mb || 0) - (a.mem_peak_mb || 0))[0];
+      summary = `In ${fmtMonth(aCur)}, ${topCpu.app} used the most CPU (${cpuTime(topCpu.cpu_hours)}) and ${topMem.app} peaked highest in memory (${mb(topMem.mem_peak_mb)}). Helper processes are counted under their app.`;
+      body.push(table([
+        { label: "App", get: (r) => r.app },
+        { label: "CPU time", num: true, get: (r) => cpuTime(r.cpu_hours) },
+        { label: "Memory, typical", num: true, get: (r) => mb(r.mem_avg_mb) },
+        { label: "Memory, peak", num: true, get: (r) => mb(r.mem_peak_mb) },
+        { label: "Share of energy", get: (r) => {
+            const fill = h("div", { class: "bar-fill" }); fill.style.width = Math.min(100, r.energy_share_pct || 0) + "%";
+            return h("div", { class: "share" }, h("div", { class: "bar-track" }, fill), h("span", { class: "soft" }, r.energy_share_pct == null ? "–" : n0(r.energy_share_pct) + "%"));
+          } },
+        { label: aPrev ? `CPU vs ${fmtMonthShort(aPrev)}` : "", get: (r) => {
+            if (!aPrev) return "";
+            const p = prevByApp[r.app]; if (!p || !p.cpu_hours) return "new";
+            const ratio = r.cpu_hours / p.cpu_hours;
+            return ratio > 1.25 ? `${n1(ratio)}× more` : ratio < 0.8 ? `${n1(1 / ratio)}× less` : "similar";
+          } },
+      ], rows));
+      body.push(h("p", { class: "caption" },
+        `Tracked per app since ${fmtDayY(day(ac.first_ts))}. Memory is the footprint Activity Monitor shows (compressed memory included). Energy share is the kernel's own estimate, comparable between apps.`));
+      if (legacy) body.push(h("details", { class: "more" }, h("summary", {}, "Older ranking by single process"), legacy));
+    } else {
+      summary = ac.first_ts
+        ? `Per-app tracking started ${fmtDayY(day(ac.first_ts))}; app totals appear after about an hour of use. Until then, this ranks single processes, so helpers show under their own names.`
+        : "Per-app tracking starts with the next logger run. Until then, this ranks single processes, so helpers show under their own names.";
+      body.push(legacy || emptyChart("App rankings appear after the first day."));
+    }
+    // Runaway memory caught by the leak detector.
+    const leaks = D.leaks || [];
+    const tabsOn = D.settings && String(D.settings.tab_attribution) === "1";
+    body.push(h("h3", { class: "chart-title", style: "margin-top:32px" }, "Runaway memory"));
+    if (leaks.length) {
+      body.push(table([
+        { label: "When", get: (r) => fmtDayY(day(r.ts)) + ", " + r.ts.slice(11, 16) },
+        { label: "What", get: (r) => {
+            if (!r.tab_title) return r.process && /Renderer/.test(r.process) ? `${r.app}, a tab or web view` : r.app;
+            const host = (r.tab_url || "").split("/")[2] || "";
+            return h("span", {}, `${r.app}: `, h("b", {}, r.tab_title), host ? h("span", { class: "muted" }, ` ${host}`) : null,
+              r.tab_method === "history-match" ? h("span", { class: "muted" }, " (likely)") : null);
+          } },
+        { label: "Memory", num: true, get: (r) => mb(r.mem_mb) },
+        { label: "Growth", num: true, get: (r) => r.kind === "growing" ? `+${mb(r.growth_mb)} in ${r.minutes} min` : "very large" },
+      ], leaks.slice(0, 10)));
+    } else {
+      body.push(h("p", { class: "soft" }, "Nothing caught yet. The leak detector checks every 2 minutes and flags any app whose memory climbs past 1.5 GB and keeps rising, long before it slows the Mac down."));
+    }
+    body.push(h("p", { class: "caption" }, tabsOn
+      ? "Tab names are on: browser tabs are named when a renderer is flagged."
+      : h("span", {}, "Browser tabs are reported as “a tab or web view”. To name the exact tab, run ", h("code", { class: "mono" }, "mhk tabs on"), ".")));
+    app.append(block("apps", "Apps", summary, ...body));
   }
 
   /* ── Month by month ───────────────────────────────────────────────── */

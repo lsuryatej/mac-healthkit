@@ -184,7 +184,7 @@ printf '"%s",%s,%s,%s,%s,%s,%s,%s,"%s",%s,"%s",%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' 
 # shellcheck source=lib/db.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/db.sh"
 {
-  [ -f "$MHK_DB" ] || mhk_db_init
+  mhk_db_init   # idempotent (~5 ms); also adds tables from newer schema versions
   _ps=$power_source; case "$_ps" in ac|battery) ;; *) _ps="" ;; esac
   mhk_sql "INSERT OR IGNORE INTO samples VALUES (
     $(mhk_sqlstr "$TIMESTAMP"),
@@ -200,10 +200,36 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/db.sh"
     'logger');"
 } 2>/dev/null || true
 
-# ── Keep the dashboard fresh (hourly, only once `mhk ui` has created it) ──────
-# ~0.6 s CPU per rebuild, niced; a bookmarked dashboard is never more than an hour stale.
+# ── Per-app roll-up (helpers counted under their app: "Browser Helper" → Dia) ─
+# ~0.06 s. Keeps the 5 busiest apps by CPU, by memory and by energy. A gap
+# longer than two intervals (sleep) leaves CPU/energy empty for that sample.
+# shellcheck source=lib/procs.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/procs.sh"
+{
+  _apps_state="$MHK_STATE_DIR/apps_prev.tsv"
+  mkdir -p "$MHK_STATE_DIR"
+  mhk_snapshot | mhk_app_rollup "$_apps_state" "$_apps_state.new" 660 > "$_apps_state.rollup"
+  mv "$_apps_state.new" "$_apps_state"
+  _r="$_apps_state.rollup"
+  { awk -F'\t' '$3 != "-" && $3 > 0' "$_r" | sort -t$'\t' -k3,3 -gr | head -5
+    sort -t$'\t' -k4,4 -gr "$_r" | head -5
+    awk -F'\t' '$5 != "-" && $5 > 0' "$_r" | sort -t$'\t' -k5,5 -gr | head -5
+  } | sort -u | awk -F'\t' -v ts="$TIMESTAMP" '
+    function lit(v) { return (v == "-" || v == "") ? "NULL" : v }
+    BEGIN { print "BEGIN;" }
+    {
+      name = $1; gsub(/\047/, "\047\047", name)
+      printf "INSERT OR IGNORE INTO app_samples VALUES (\047%s\047, \047%s\047, %s, %s, %s, %s, %s);\n",
+        ts, name, $2, lit($3), lit($4), lit($5), lit($6)
+    }
+    END { print "COMMIT;" }' | mhk_sql
+} 2>/dev/null || true
+
+# ── Keep the dashboard fresh (every 3 h, only once `mhk ui` has created it) ──
+# ~0.6 s CPU per rebuild, niced; `mhk ui` always rebuilds on open, so this only
+# keeps a bookmarked copy from going stale.
 DASHBOARD="$MHK_DATA_DIR/dashboard.html"
-if [ -f "$DASHBOARD" ] && [ $(( $(date '+%s') - $(stat -f%m "$DASHBOARD" 2>/dev/null || echo 0) )) -ge 3600 ]; then
+if [ -f "$DASHBOARD" ] && [ $(( $(date '+%s') - $(stat -f%m "$DASHBOARD" 2>/dev/null || echo 0) )) -ge 10800 ]; then
   nice -n 19 bash "$(dirname "${BASH_SOURCE[0]}")/mac_ui.sh" --no-open >/dev/null 2>&1 || true
 fi
 

@@ -342,6 +342,8 @@ case "${1:-}" in
   migrate)  exec bash "$SCRIPT_DIR/mac_migrate.sh" ;;
   export)   shift; exec bash "$SCRIPT_DIR/mac_export.sh" "$@" ;;
   ui)       shift; exec bash "$SCRIPT_DIR/mac_ui.sh" "$@" ;;
+  tabs)     shift; exec bash "$SCRIPT_DIR/mac_tabs.sh" "$@" ;;
+  leaks)    exec bash "$SCRIPT_DIR/mac_leak.sh" ;;
   doctor)   exec bash "$SCRIPT_DIR/mac_doctor.sh" ;;
   check)    shift; exec bash "$SCRIPT_DIR/mac_check.sh" "$@" ;;
   weekly)   shift; exec bash "$SCRIPT_DIR/mac_weekly_report.sh" "$@" ;;
@@ -351,6 +353,8 @@ case "${1:-}" in
     printf "  (none)    interactive menu\n  ui        open the dashboard\n  check     health check now\n  weekly    weekly trend report\n"
     printf "  disk      disk growth check\n  doctor    pipeline self-check\n  migrate   import CSV history into the database\n"
     printf "  export    all trends and the verdict as JSON (--out FILE)\n"
+    printf "  tabs      name the browser tab behind runaway memory (on [--js] | off | status | test)\n"
+    printf "  leaks     check for runaway memory right now\n"
     exit 0 ;;
   *) printf "mhk: unknown command '%s' (try: mhk help)\n" "$1" >&2; exit 1 ;;
 esac
