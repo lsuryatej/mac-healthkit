@@ -174,6 +174,7 @@ core), no resident process, no wakes from sleep.**
 | Tab attribution (AppleScript) | only when a leak is flagged | ~1–3 s per incident | ~0 |
 | **v2 total** | | | **≈ 7.5 s (≈0.2% of one core, ≈0.02% of the chip)** |
 | *Measured after 4b:* logger 0.44 s ×12, leak 0.07 s ×30, watcher 0.31 s ×4 (now 15 min), dashboard 0.6 s every 3 h | | | **≈ 8.8 s** |
+| *Measured after 4c:* logger 0.40 s ×12 (one ps pass instead of two), daily wake import 4.4 s, leak 0.07 s ×30, watcher 0.31 s ×4, dashboard 0.6 s every 3 h | | | **≈ 8.5 s** |
 
 For scale: keeping Activity Monitor open costs about 6% of a core continuously, roughly 30× more.
 
@@ -216,7 +217,7 @@ _Exit: opens offline in <1 s, all 10 sections render from real data, works in li
 then the leak detector; then opt-in tab attribution for Arc/Dia with permission onboarding; a spike on Dia
 tracing. _Exit: a synthetic leaking tab (a test page that allocates steadily) is named correctly within 5 min._
 
-**4c. Hidden drains** (2 days), first part ✓ done 2026-10-23: dark wakes, sleep blockers and sleep drain (`scripts/lib/power.sh`, `wakes` + `assertions` tables, Sleep and Hidden drains dashboard sections). Finding: ~205 dark wakes/day but only 0.2%/h drain asleep, so wakes are not the battery-wear cause. Remaining: collectors and checks for the table above, starting with dark wakes and
+**4c. Hidden drains** (2 days), first part ✓ done 2026-10-23: dark wakes, sleep blockers and sleep drain (`scripts/lib/power.sh`, `wakes` + `assertions` tables, Sleep and Hidden drains dashboard sections). Finding: ~205 dark wakes/day but only 0.2%/h drain asleep, so wakes are not the battery-wear cause. Second part ✓ done 2026-10-24: charger audit, battery life by month, power draw per app on battery (`power_samples`, schema 4). No battery temperature is exposed without SMC, so the heat check is dropped (Vorssaint covers SMC). Remaining: collectors and checks for the table above, starting with dark wakes and
 sleep blockers (the strongest evidence today), then the charger audit and drain correlation.
 
 **5. Report + CLI parity** (1 day) — weekly report rebuilt on the same views, verdict-first;

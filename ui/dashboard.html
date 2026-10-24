@@ -678,7 +678,31 @@ footer { max-width: 1120px; margin: 0 auto; padding: 24px; color: var(--ink-3); 
         h("div", { class: "soft" }, `Last 30 days: on battery ${n0(recent.on_battery_pct)}% of the time.`),
         ...tips.map((t) => h("p", { style: "margin-top:8px" }, t))));
     }
-    app.append(block("battery", "Battery", summary, h("div", { class: "grid" }, chartCol, side)));
+    // Battery life: months of drain history, plus measured draw since power sampling began.
+    const dm = D.drain_monthly || [], bp = D.battery_power || {};
+    const lifeHost = h("div", { class: "chart" });
+    if (dm.length) {
+      barChart(lifeHost, {
+        label: "Estimated battery life from a full charge, by month", height: 190,
+        yMax: Math.ceil(Math.max(12, ...dm.map((r) => r.hours_from_full || 0)) / 4) * 4,
+        yFmt: (v) => v + " h", valFmt: (v) => n1(v) + " h", valLabel: "from a full charge",
+        items: dm.map((r) => ({ label: fmtMonth(r.month), short: fmtMonthShort(r.month), value: r.hours_from_full || 0,
+          extra: [{ value: n1(r.pct_per_hour) + "%", label: "used per hour on battery", color: "transparent" },
+                  { value: n0(r.hours_on_battery) + " h", label: "on battery that month", color: "transparent" }] })),
+      });
+    } else lifeHost.append(emptyChart("Battery life appears after a few hours on battery."));
+    const lifeFacts = h("dl", { class: "facts" });
+    const lastLife = dm[dm.length - 1];
+    if (bp.samples >= 12) lifeFacts.append(
+      h("div", {}, h("dt", {}, "Typical power draw on battery"), h("dd", {}, `${n1(bp.avg_w)} W`, h("small", {}, `measured over ${n0(bp.samples * 5 / 60)} hours, last 30 days`))),
+      h("div", {}, h("dt", {}, "Battery capacity now"), h("dd", {}, `${n0(bp.capacity_wh)} Wh`, h("small", {}, `about ${n1(bp.hours_from_full)} h at that draw`))));
+    else if (lastLife) lifeFacts.append(
+      h("div", {}, h("dt", {}, "Battery life lately"), h("dd", {}, `about ${n0(lastLife.hours_from_full)} h`, h("small", {}, `from a full charge, based on ${fmtMonth(lastLife.month)}`))));
+    app.append(block("battery", "Battery", summary, h("div", { class: "grid" }, chartCol, side),
+      h("div", { class: "grid", style: "margin-top:36px" },
+        h("div", { class: "span-8" }, h("h3", { class: "chart-title" }, "Battery life from a full charge, by month"), lifeHost,
+          h("p", { class: "caption" }, "Estimated from how fast the charge fell while on battery. It moves with what you did that month as much as with battery health.")),
+        h("div", { class: "span-4" }, lifeFacts))));
   }
 
   /* ── Storage ──────────────────────────────────────────────────────── */
@@ -839,10 +863,19 @@ footer { max-width: 1120px; margin: 0 auto; padding: 24px; color: var(--ink-3); 
         d.fix_note ? h("p", { class: "note" }, d.fix_note) : null) : null;
       list.append(h("li", {}, icon(d.status), h("h3", {}, d.title), h("p", { class: "ev" }, d.evidence), fix));
     }
+    const ap = D.app_power || [];
+    const extra = ap.length ? [h("h3", { class: "chart-title", style: "margin-top:28px" }, "Power draw on battery while each app is busy"),
+      table([
+        { label: "App", get: (r) => r.app },
+        { label: "While busy", num: true, get: (r) => n1(r.busy_w) + " W" },
+        { label: "Other times", num: true, get: (r) => n1(r.other_w) + " W" },
+        { label: "Difference", num: true, get: (r) => (r.extra_w > 0 ? "+" : "") + n1(r.extra_w) + " W" },
+      ], ap),
+      h("p", { class: "caption" }, "Whole-Mac power, compared between samples where the app used at least 3% CPU and all other samples on battery. Apps that run together share the credit.")] : [];
     app.append(block("drains", "Hidden drains",
       dr.length ? (flagged ? `${flagged} of ${dr.length} checks found something worth changing. Fixes are optional; mac-healthkit never changes settings itself.`
                            : `All ${dr.length} checks look fine.`) : "",
-      dr.length ? list : emptyChart("Checks appear after the first logger run.")));
+      dr.length ? list : emptyChart("Checks appear after the first logger run."), ...extra));
   }
 
   /* ── Spikes ───────────────────────────────────────────────────────── */

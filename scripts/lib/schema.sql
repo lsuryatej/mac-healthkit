@@ -119,6 +119,25 @@ CREATE TABLE IF NOT EXISTS assertions (
   PRIMARY KEY (ts, pid, type, name)
 ) WITHOUT ROWID;
 
+-- Power at each logger sample, from the battery controller (db schema 4).
+-- system_mw is the whole Mac's draw (PowerTelemetryData.SystemLoad).
+-- battery_mw is signed: negative = battery discharging, positive = charging.
+-- not_charging_reason is Apple's raw code (0 = charging normally; non-zero
+-- covers full, optimized/limited charging, and too-weak or paused adapters).
+CREATE TABLE IF NOT EXISTS power_samples (
+  ts                  TEXT PRIMARY KEY,
+  system_mw           INTEGER,
+  battery_mw          INTEGER,
+  voltage_mv          INTEGER,
+  amperage_ma         INTEGER,
+  plugged             INTEGER,
+  charging            INTEGER,
+  adapter_w           INTEGER,
+  not_charging_reason INTEGER,
+  max_capacity_mah    INTEGER
+) WITHOUT ROWID;
+
 INSERT OR IGNORE INTO meta (key, value) VALUES ('db_schema_version', '1');
+UPDATE meta SET value = '4' WHERE key = 'db_schema_version' AND CAST(value AS INTEGER) < 4;
 UPDATE meta SET value = '3' WHERE key = 'db_schema_version' AND CAST(value AS INTEGER) < 3;
 UPDATE meta SET value = '2' WHERE key = 'db_schema_version' AND CAST(value AS INTEGER) < 2;

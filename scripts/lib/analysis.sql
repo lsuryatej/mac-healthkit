@@ -388,6 +388,70 @@ SELECT
   CASE WHEN instr(s, ' lowpowermode=1 ') THEN 1 WHEN instr(s, ' lowpowermode=0 ') THEN 0 END AS lowpowermode
 FROM v;
 
+-- ── Power draw, battery life, charger, per-app cost (db schema 4) ────────────
+CREATE TEMP TABLE a_battery_power AS   -- last 30 days on battery
+SELECT count(*)                                          AS samples,
+  round(avg(system_mw) / 1000.0, 1)                      AS avg_w,
+  round(avg(max_capacity_mah * voltage_mv) / 1e6, 1)     AS capacity_wh,
+  round(avg(max_capacity_mah * voltage_mv) / 1e6 / nullif(avg(system_mw) / 1000.0, 0), 1) AS hours_from_full
+FROM main.power_samples
+WHERE plugged = 0 AND system_mw > 0
+  AND ts > datetime((SELECT latest_ts FROM a_params), '-30 days');
+
+-- Months of history from the original samples: battery % lost per hour between
+-- consecutive on-battery samples no more than 11 minutes apart.
+CREATE TEMP VIEW a_drain_monthly AS
+WITH p AS (
+  SELECT month, battery_pct, power_source, gap_min,
+    lag(battery_pct)  OVER (ORDER BY ts) AS prev_pct,
+    lag(power_source) OVER (ORDER BY ts) AS prev_src
+  FROM x
+)
+SELECT month,
+  round(sum(prev_pct - battery_pct) / (sum(gap_min) / 60.0), 1)                    AS pct_per_hour,
+  round(100.0 / nullif(sum(prev_pct - battery_pct) / (sum(gap_min) / 60.0), 0), 1) AS hours_from_full,
+  round(sum(gap_min) / 60.0)                                                       AS hours_on_battery
+FROM p
+WHERE power_source = 'battery' AND prev_src = 'battery' AND gap_min <= 11
+  AND battery_pct IS NOT NULL AND prev_pct IS NOT NULL AND prev_pct >= battery_pct
+GROUP BY month HAVING sum(gap_min) >= 300
+ORDER BY month;
+
+CREATE TEMP TABLE a_charger AS   -- last 30 days plugged in
+WITH c AS (
+  SELECT * FROM main.power_samples
+  WHERE plugged = 1 AND ts > datetime((SELECT latest_ts FROM a_params), '-30 days')
+),
+w AS (SELECT adapter_w, count(*) AS n FROM c WHERE adapter_w > 0 GROUP BY adapter_w ORDER BY n DESC LIMIT 1)
+SELECT count(*)                                                   AS samples,
+  round(count(*) * 5 / 60.0, 1)                                   AS hours_plugged,
+  sum(amperage_ma < -100)                                         AS draining_samples,
+  round(100.0 * sum(amperage_ma < -100) / nullif(count(*), 0), 1) AS draining_pct,
+  (SELECT adapter_w FROM w)                                       AS usual_adapter_w,
+  min(CASE WHEN adapter_w > 0 THEN adapter_w END)                 AS smallest_adapter_w,
+  round(max(system_mw) / 1000.0)                                  AS peak_need_w
+FROM c;
+
+-- On battery: how much more the whole Mac draws while an app is busy (≥ 3% CPU)
+-- than at other times. Correlation, not proof: busy apps tend to overlap.
+CREATE TEMP VIEW a_app_power AS
+WITH b AS (
+  SELECT ts, system_mw FROM main.power_samples
+  WHERE plugged = 0 AND system_mw > 0 AND ts > datetime((SELECT latest_ts FROM a_params), '-30 days')
+),
+tot AS (SELECT count(*) AS n, sum(system_mw) AS s FROM b),
+per AS (
+  SELECT a.app, count(*) AS n_act, sum(b.system_mw) AS s_act
+  FROM main.app_samples a JOIN b USING (ts) WHERE a.cpu_pct >= 3 GROUP BY a.app
+)
+SELECT per.app, per.n_act AS busy_samples,
+  round(per.s_act / per.n_act / 1000.0, 1)                     AS busy_w,
+  round((tot.s - per.s_act) / (tot.n - per.n_act) / 1000.0, 1) AS other_w,
+  round(per.s_act / per.n_act / 1000.0 - (tot.s - per.s_act) / (tot.n - per.n_act) / 1000.0, 1) AS extra_w
+FROM per, tot
+WHERE per.n_act >= 12 AND tot.n - per.n_act >= 12
+ORDER BY extra_w DESC;
+
 -- The hidden-drains checklist: one row per check, with evidence and an optional fix.
 CREATE TEMP TABLE a_drains AS
 WITH dw AS (
@@ -443,6 +507,31 @@ SELECT 3, 'sleep_drain',
               pct_per_hour, sessions, hours_asleep, dark_wakes_per_hour) FROM a_sleep_drain) END,
   NULL,
   CASE WHEN (SELECT pct_per_hour FROM a_sleep_drain) >= 1.0 THEN 'A sleeping Apple Silicon Mac usually loses well under 1% an hour; background wakes are the usual cause.' END
+UNION ALL
+SELECT 4, 'charger',
+  CASE WHEN coalesce((SELECT samples FROM a_charger), 0) < 12 THEN 'unknown'
+       WHEN (SELECT draining_pct FROM a_charger) >= 5 THEN 'watch' ELSE 'good' END,
+  'Charger keeping up',
+  CASE WHEN coalesce((SELECT samples FROM a_charger), 0) < 12 THEN 'Needs an hour or so on the charger to check.'
+       ELSE (SELECT printf('%s h on the charger in the last 30 days%s. The battery %s.', hours_plugged,
+              CASE WHEN usual_adapter_w IS NOT NULL THEN printf(', mostly a %d W adapter', usual_adapter_w) ELSE '' END,
+              CASE WHEN draining_samples = 0 THEN 'never drained while plugged in'
+                   ELSE printf('still drained during %.0f%% of that time (the Mac needed up to %d W)', draining_pct, CAST(peak_need_w AS INTEGER)) END)
+             FROM a_charger) END,
+  NULL,
+  CASE WHEN (SELECT draining_pct FROM a_charger) >= 5
+    THEN (SELECT printf('Draining while plugged in adds charge cycles. A charger of at least %d W would keep up.', CAST(peak_need_w AS INTEGER) + 5) FROM a_charger) END
+UNION ALL
+SELECT 5, 'app_power',
+  CASE WHEN (SELECT count(*) FROM a_app_power) = 0 THEN 'unknown'
+       WHEN (SELECT max(extra_w) FROM a_app_power) >= 3 THEN 'watch' ELSE 'good' END,
+  'Apps that cost battery',
+  CASE WHEN (SELECT count(*) FROM a_app_power) = 0 THEN 'Needs about a day of per-app samples on battery.'
+       ELSE (SELECT printf('When %s is busy, the Mac draws %.1f W more on battery (%.1f W vs %.1f W).', app, extra_w, busy_w, other_w)
+             FROM a_app_power LIMIT 1) END,
+  NULL,
+  CASE WHEN (SELECT max(extra_w) FROM a_app_power) >= 3
+    THEN 'This is a correlation across samples, not a measurement of the app alone, but an app that keeps showing up here is worth checking.' END
 ORDER BY ord;
 
 -- ── Status chips + verdict ───────────────────────────────────────────────────

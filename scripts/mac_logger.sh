@@ -74,15 +74,16 @@ compressed_pages=$(echo "$VM_STAT" \
   | awk '/Pages occupied by compressor:/{gsub(/\./,"",$NF); print $NF+0}')
 : "${compressed_pages:=0}"
 
-# ── Top CPU process ───────────────────────────────────────────────────────────
-TOP_CPU_LINE=$(ps -axco "pid,pcpu,rss,comm" 2>/dev/null | awk 'NR>1' | sort -rk2 | head -1)
-TOP_CPU_PCT=$(echo "$TOP_CPU_LINE" | awk '{print $2}')
-TOP_CPU_CMD=$(echo "$TOP_CPU_LINE" | awk '{print $4}')
-
-# ── Top MEM process ───────────────────────────────────────────────────────────
-TOP_MEM_LINE=$(ps -axco "pid,pcpu,rss,comm" 2>/dev/null | awk 'NR>1' | sort -rk3 | head -1)
-TOP_MEM_MB=$(echo "$TOP_MEM_LINE" | awk '{printf "%.0f", $3/1024}')
-TOP_MEM_CMD=$(echo "$TOP_MEM_LINE" | awk '{print $4}')
+# ── Top CPU and top memory process (one ps pass, no sort) ─────────────────────
+# Two `ps | sort | head` pipelines were the logger's single biggest cost.
+IFS=$'\t' read -r TOP_CPU_PCT TOP_CPU_CMD TOP_MEM_MB TOP_MEM_CMD < <(ps -axco "pid,pcpu,rss,comm" 2>/dev/null | awk '
+  NR > 1 {
+    name = $4; for (i = 5; i <= NF; i++) name = name " " $i   # names can contain spaces
+    gsub(/[,"]/, "", name)                                    # but must not break the CSV
+    if ($2 + 0 > cpu) { cpu = $2 + 0; cname = name }
+    if ($3 + 0 > rss) { rss = $3 + 0; mname = name }
+  }
+  END { printf "%s\t%s\t%.0f\t%s\n", cpu, cname, rss / 1024, mname }') || true
 
 # ── GPU utilization (ioreg, no root) ─────────────────────────────────────────
 # ioreg packs all properties onto one line on Apple Silicon, so awk $NF grabs
@@ -225,10 +226,11 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/procs.sh"
     END { print "COMMIT;" }' | mhk_sql
 } 2>/dev/null || true
 
-# ── Sleep blockers (every run, ~0.02 s) and wake history (daily, ~4 s niced) ──
+# ── Sleep blockers + power draw (every run, ~0.03 s), wake history (daily, ~4 s niced) ──
 # shellcheck source=lib/power.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/power.sh"
 mhk_assertions_sample "$TIMESTAMP" 2>/dev/null || true
+mhk_power_sample "$TIMESTAMP" "${BATTERY_RAW:-}" 2>/dev/null || true
 mhk_wakes_import 2>/dev/null || true
 
 # ── Keep the dashboard fresh (every 3 h, only once `mhk ui` has created it) ──

@@ -64,6 +64,10 @@ SECTIONS=(
   "blockers|array|SELECT * FROM a_blockers LIMIT 12"
   "drains|array|SELECT * FROM a_drains"
   "power_settings|object|SELECT * FROM a_power_settings LIMIT 1"
+  "battery_power|object|SELECT * FROM a_battery_power LIMIT 1"
+  "drain_monthly|array|SELECT * FROM a_drain_monthly"
+  "charger|object|SELECT * FROM a_charger LIMIT 1"
+  "app_power|array|SELECT * FROM a_app_power LIMIT 10"
   "settings|object|SELECT (SELECT value FROM main.meta WHERE key = 'tab_attribution') AS tab_attribution, (SELECT count(*) FROM main.leaks) AS leaks_ever LIMIT 1"
 )
 

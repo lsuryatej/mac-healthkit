@@ -59,6 +59,33 @@ SQL
   touch "$stamp"
 }
 
+# Power sample from an AppleSmartBattery ioreg dump the caller already has (no extra
+# command). Amperage is reported as an unsigned 64-bit two's-complement number
+# (18446744073709551150 = -466 mA); bc does the exact conversion.
+mhk_power_sample() {   # mhk_power_sample "YYYY-MM-DD HH:MM:SS" "$BATTERY_RAW"
+  local ts="$1" raw="$2" amp
+  [ -n "$raw" ] || return 0
+  amp=$(printf '%s' "$raw" | grep -oE '"Amperage" = [0-9]+' | grep -oE '[0-9]+$' | head -1)
+  if [ "${#amp}" -ge 19 ]; then amp=$(echo "$amp - 18446744073709551616" | bc 2>/dev/null); fi
+  printf '%s' "$raw" | awk -v ts="$ts" -v amp="${amp:-}" '
+    function num(key,    r) {
+      if (match(all, "\"" key "\"[[:space:]]*=[[:space:]]*[0-9]+")) { r = substr(all, RSTART, RLENGTH); sub(/.*=[[:space:]]*/, "", r); return r }
+      return "NULL"
+    }
+    function yes(key) {
+      if (match(all, "\"" key "\"[[:space:]]*=[[:space:]]*(Yes|No)")) return (substr(all, RSTART, RLENGTH) ~ /Yes$/) ? 1 : 0
+      return "NULL"
+    }
+    { all = all $0 " " }
+    END {
+      volt = num("Voltage"); sys = num("SystemLoad"); watts = num("Watts")
+      bmw = (amp != "" && volt != "NULL") ? sprintf("%.0f", amp * volt / 1000) : "NULL"
+      printf "INSERT OR IGNORE INTO power_samples VALUES (\047%s\047, %s, %s, %s, %s, %s, %s, %s, %s, %s);\n",
+        ts, sys, bmw, volt, (amp == "" ? "NULL" : amp), yes("ExternalConnected"), yes("IsCharging"),
+        watts, num("NotChargingReason"), num("AppleRawMaxCapacity")
+    }' | mhk_sql
+}
+
 mhk_assertions_sample() {   # mhk_assertions_sample "YYYY-MM-DD HH:MM:SS"
   local ts="$1"
   _mhk_pmset_assertions | awk -v ts="$ts" -v types="$_MHK_BLOCKER_TYPES" '

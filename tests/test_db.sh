@@ -163,5 +163,26 @@ check "blockers kept, normal display/activity ones dropped" "Claude|NoIdleSleepA
   "$(q "SELECT group_concat(process || '|' || type || '|' || name || '|' || held_s, ' ') FROM (SELECT * FROM assertions ORDER BY process)")"
 check "audio blocker attributed to the app that created it" "bash" "$(q "SELECT for_process FROM assertions WHERE process='coreaudiod'")"
 
+echo "power and charger"
+batt() {  # batt TS plugged(Yes/No) amperage_u64 system_mw [watts]
+  mhk_power_sample "$1" "\"ExternalConnected\" = $2 \"IsCharging\" = No \"Voltage\" = 12000 \"Amperage\" = $3 \"AdapterDetails\" = {${5:+\"Watts\"=$5,}\"FamilyCode\"=1} \"ChargerData\" = {\"NotChargingReason\"=0} \"PowerTelemetryData\" = {\"SystemLoad\"=$4} \"AppleRawMaxCapacity\" = 5500"
+}
+batt "2026-10-23 12:00:00" No 18446744073709551150 6000
+check "unsigned amperage converted, battery watts signed" "-466|-5592|0|" "$(q "SELECT amperage_ma, battery_mw, plugged, coalesce(adapter_w, '') FROM power_samples WHERE ts='2026-10-23 12:00:00'")"
+batt "2026-10-23 12:05:00" Yes 1200 9000 67
+check "charging on a 67 W adapter" "1200|1|67" "$(q "SELECT amperage_ma, plugged, adapter_w FROM power_samples WHERE ts='2026-10-23 12:05:00'")"
+# 20 plugged samples on a 30 W adapter, battery draining in 10 of them: the charger can't keep up.
+for i in $(seq 10 29); do
+  if [ $((i % 2)) -eq 0 ]; then batt "2026-10-23 13:$i:00" Yes 18446744073709550616 34000 30; else batt "2026-10-23 13:$i:00" Yes 500 12000 30; fi
+done
+check "charger audit flags a too-small adapter" "watch|30|34" "$(a "SELECT d.status, c.usual_adapter_w, CAST(c.peak_need_w AS INTEGER) FROM a_drains d, a_charger c WHERE d.id = 'charger'")"
+# App power: 30 battery samples, NordVPN busy in 15 of them, adding ~3.5 W.
+for i in $(seq 10 39); do
+  ts="2026-10-23 14:$i:00"
+  if [ $((i % 2)) -eq 0 ]; then batt "$ts" No 18446744073709551000 9500; q "INSERT INTO app_samples VALUES ('$ts','NordVPN',2,12.0,180,5000,20)"
+  else batt "$ts" No 18446744073709551300 6000; fi
+done
+check "app that adds watts on battery is flagged" "NordVPN|3.5|watch" "$(a "SELECT p.app, p.extra_w, d.status FROM a_app_power p, a_drains d WHERE d.id = 'app_power' LIMIT 1")"
+
 echo
 [ "$FAILS" -eq 0 ] && echo "all passed" || { echo "$FAILS failed"; exit 1; }
