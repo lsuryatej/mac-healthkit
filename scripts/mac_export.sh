@@ -58,6 +58,12 @@ SECTIONS=(
   "apps|array|SELECT * FROM a_apps_monthly WHERE month >= (SELECT substr(date(max(ts), '-1 month'), 1, 7) FROM main.app_samples) AND (cpu_rank <= 12 OR mem_peak_mb >= 1024)"
   "apps_coverage|object|SELECT * FROM a_apps_coverage LIMIT 1"
   "leaks|array|SELECT * FROM main.leaks WHERE ts >= datetime((SELECT latest_ts FROM a_params), '-60 days') ORDER BY ts DESC LIMIT 50"
+  "wakes_daily|array|SELECT * FROM a_wakes_daily"
+  "wake_reasons|array|SELECT * FROM a_wake_reasons"
+  "sleep_drain|object|SELECT * FROM a_sleep_drain LIMIT 1"
+  "blockers|array|SELECT * FROM a_blockers LIMIT 12"
+  "drains|array|SELECT * FROM a_drains"
+  "power_settings|object|SELECT * FROM a_power_settings LIMIT 1"
   "settings|object|SELECT (SELECT value FROM main.meta WHERE key = 'tab_attribution') AS tab_attribution, (SELECT count(*) FROM main.leaks) AS leaks_ever LIMIT 1"
 )
 

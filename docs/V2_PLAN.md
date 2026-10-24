@@ -216,7 +216,7 @@ _Exit: opens offline in <1 s, all 10 sections render from real data, works in li
 then the leak detector; then opt-in tab attribution for Arc/Dia with permission onboarding; a spike on Dia
 tracing. _Exit: a synthetic leaking tab (a test page that allocates steadily) is named correctly within 5 min._
 
-**4c. Hidden drains** (2 days): collectors and checks for the table above, starting with dark wakes and
+**4c. Hidden drains** (2 days), first part ✓ done 2026-10-23: dark wakes, sleep blockers and sleep drain (`scripts/lib/power.sh`, `wakes` + `assertions` tables, Sleep and Hidden drains dashboard sections). Finding: ~205 dark wakes/day but only 0.2%/h drain asleep, so wakes are not the battery-wear cause. Remaining: collectors and checks for the table above, starting with dark wakes and
 sleep blockers (the strongest evidence today), then the charger audit and drain correlation.
 
 **5. Report + CLI parity** (1 day) — weekly report rebuilt on the same views, verdict-first;

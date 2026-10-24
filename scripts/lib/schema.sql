@@ -91,5 +91,34 @@ CREATE TABLE IF NOT EXISTS leaks (
   PRIMARY KEY (ts, pid)
 ) WITHOUT ROWID;
 
+-- Sleep, wake and dark-wake events from `pmset -g log` (db schema 3), imported
+-- daily. macOS keeps only about a week of this log, so the table is the history.
+-- kind: 'dark' (background wake, screen off), 'wake' (full wake), 'sleep'.
+-- reason is pmset's raw text; analysis.sql turns it into plain English.
+CREATE TABLE IF NOT EXISTS wakes (
+  ts         TEXT NOT NULL,
+  kind       TEXT NOT NULL,
+  reason     TEXT,
+  on_battery INTEGER,
+  charge     INTEGER,
+  secs       INTEGER,     -- how long that state lasted, when pmset says
+  PRIMARY KEY (ts, kind)
+) WITHOUT ROWID;
+
+-- Who was holding the Mac (or its display) awake at each logger sample (db schema 3).
+-- for_process names the app an assertion was created on behalf of (e.g. the
+-- browser behind coreaudiod's "audio is playing" assertion), when macOS says.
+CREATE TABLE IF NOT EXISTS assertions (
+  ts          TEXT NOT NULL,
+  pid         INTEGER NOT NULL,
+  process     TEXT,
+  type        TEXT NOT NULL,
+  name        TEXT NOT NULL DEFAULT '',
+  for_process TEXT,
+  held_s      INTEGER,
+  PRIMARY KEY (ts, pid, type, name)
+) WITHOUT ROWID;
+
 INSERT OR IGNORE INTO meta (key, value) VALUES ('db_schema_version', '1');
+UPDATE meta SET value = '3' WHERE key = 'db_schema_version' AND CAST(value AS INTEGER) < 3;
 UPDATE meta SET value = '2' WHERE key = 'db_schema_version' AND CAST(value AS INTEGER) < 2;

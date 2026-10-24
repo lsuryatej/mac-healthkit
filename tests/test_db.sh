@@ -127,5 +127,41 @@ mhk_config_set tab_js 1
 mhk_tabs_js_heaps() { printf '52428800\tInbox\thttps://mail.google.com/\n3221225472\tFigma file\thttps://figma.com/d\n'; }
 check "JS heap wins when enabled" "js-heap	Figma file	https://figma.com/d" "$(mhk_tab_for_renderer Dia 1 "$t0")"
 
+echo "sleep and wakes"
+source "$REPO/scripts/lib/power.sh"
+TAB=$'\t'
+cat > "$T/pmset.log" <<LOG
+2026-10-22 23:00:00 +0530 Sleep               ${TAB}Entering Sleep state due to 'Clamshell Sleep' Using Batt (Charge:90%) 600 secs
+2026-10-22 23:00:02 +0530 Wake Requests       ${TAB}[process=mDNSResponder request=Maintenance deltaSecs=7198 wakeAt=2026-10-23 01:00:00 info="upkeep wake"]
+2026-10-22 23:10:00 +0530 DarkWake            ${TAB}DarkWake from Deep Idle [CDNP] : due to smc.sysState.Wake(0x70070000) wifibt SMC.OutboxNotEmpty/ Using BATT (Charge:90%) 21 secs
+2026-10-22 23:10:21 +0530 Sleep               ${TAB}Entering Sleep state due to 'Maintenance Sleep':TCPKeepAlive=active Using Batt (Charge:90%) 3000 secs
+2026-10-23 00:00:00 +0530 DarkWake            ${TAB}DarkWake from Deep Idle [CDNP] : due to NUB.SPMI0.SW3 nub-spmi0.0x02 rtc/Maintenance Using BATT (Charge:89%) 6 secs
+2026-10-23 00:00:06 +0530 Sleep               ${TAB}Entering Sleep state due to 'Maintenance Sleep':TCPKeepAlive=active Using Batt (Charge:89%) 25000 secs
+2026-10-23 07:00:00 +0530 Wake                ${TAB}Wake from Deep Idle [CDNVA] : due to smc.sysState.Wake(0x70070000) lid SMC.OutboxNotEmpty RTP.multi-touch/HID Activity Using BATT (Charge:86%)
+LOG
+MHK_PMSET_LOG_FILE="$T/pmset.log" mhk_wakes_import --force
+check "wake log parsed, Wake Requests skipped" "dark:2 sleep:3 wake:1" "$(q "SELECT group_concat(kind || ':' || n, ' ') FROM (SELECT kind, count(*) n FROM wakes GROUP BY kind ORDER BY kind)")"
+check "reason, battery, charge, length" "smc.sysState.Wake(0x70070000) wifibt SMC.OutboxNotEmpty/|1|90|21" "$(q "SELECT reason, on_battery, charge, secs FROM wakes WHERE ts='2026-10-22 23:10:00'")"
+check "sleep reason without quotes" "Clamshell Sleep" "$(q "SELECT reason FROM wakes WHERE ts='2026-10-22 23:00:00'")"
+MHK_PMSET_LOG_FILE="$T/pmset.log" mhk_wakes_import --force
+check "re-import adds nothing" "6" "$(q 'SELECT count(*) FROM wakes')"
+a() { sqlite3 "$MHK_DB" ".read $REPO/scripts/lib/analysis.sql" "$1"; }
+check "wake causes in plain English" "Wi-Fi or Bluetooth traffic|Scheduled maintenance (Power Nap)" "$(a "SELECT group_concat(label, '|') FROM (SELECT label FROM a_wake_reasons ORDER BY label DESC)")"
+check "sleep session: lid closed to lid open, 4% over 8 h" "1|8.0|4|2" "$(a "SELECT on_battery, hours, charge_start - charge_end, dark_wakes FROM a_sleep_sessions")"
+
+cat > "$T/assertions.txt" <<ASSERT
+Listed by owning process:
+   pid 10587(Claude): [0x00005a1f0001a52b] 01:02:05 NoIdleSleepAssertion named: "Electron"
+   pid 789(powerd): [0x0000508f0001a3fe] 00:41:53 PreventUserIdleSystemSleep named: "Powerd - Prevent sleep while display is on"
+   pid 847(WindowServer): [0x0000508f0009a3fd] 00:01:05 UserIsActive named: "com.apple.iohideventsystem.queue.tickle"
+   pid 512(coreaudiod): [0x000000aa00010001] 00:10:00 PreventUserIdleSystemSleep named: "com.apple.audio.context1.preventuseridlesleep"
+${TAB}Created for PID: $$.
+Kernel Assertions: 0x100=MAGICWAKE
+ASSERT
+MHK_PMSET_ASSERTIONS_FILE="$T/assertions.txt" mhk_assertions_sample "2026-10-23 02:00:00"
+check "blockers kept, normal display/activity ones dropped" "Claude|NoIdleSleepAssertion|Electron|3725 coreaudiod|PreventUserIdleSystemSleep|com.apple.audio.context1.preventuseridlesleep|600" \
+  "$(q "SELECT group_concat(process || '|' || type || '|' || name || '|' || held_s, ' ') FROM (SELECT * FROM assertions ORDER BY process)")"
+check "audio blocker attributed to the app that created it" "bash" "$(q "SELECT for_process FROM assertions WHERE process='coreaudiod'")"
+
 echo
 [ "$FAILS" -eq 0 ] && echo "all passed" || { echo "$FAILS failed"; exit 1; }

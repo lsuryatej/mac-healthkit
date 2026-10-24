@@ -225,6 +225,12 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/procs.sh"
     END { print "COMMIT;" }' | mhk_sql
 } 2>/dev/null || true
 
+# ── Sleep blockers (every run, ~0.02 s) and wake history (daily, ~4 s niced) ──
+# shellcheck source=lib/power.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/power.sh"
+mhk_assertions_sample "$TIMESTAMP" 2>/dev/null || true
+mhk_wakes_import 2>/dev/null || true
+
 # ── Keep the dashboard fresh (every 3 h, only once `mhk ui` has created it) ──
 # ~0.6 s CPU per rebuild, niced; `mhk ui` always rebuilds on open, so this only
 # keeps a bookmarked copy from going stale.

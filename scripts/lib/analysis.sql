@@ -298,6 +298,153 @@ SELECT min(ts) AS first_ts, max(ts) AS last_ts, count(*) AS samples, count(DISTI
   round((julianday('now', 'localtime') - julianday(max(ts))) * 1440) AS minutes_since_last
 FROM x;
 
+-- ── Sleep, wakes and blockers (db schema 3) ──────────────────────────────────
+-- pmset's raw wake reasons, in plain English.
+CREATE TEMP VIEW a_wakes AS
+SELECT ts, substr(ts, 1, 10) AS day, CAST(substr(ts, 12, 2) AS INTEGER) AS hour,
+  kind, on_battery, charge, secs, reason,
+  CASE
+    WHEN reason LIKE '%wifibt%'                                   THEN 'Wi-Fi or Bluetooth traffic'
+    WHEN reason LIKE '%rtc/Maintenance%'                          THEN 'Scheduled maintenance (Power Nap)'
+    WHEN reason LIKE '%rtc/SleepService%'                         THEN 'Background tasks (Sleep Service)'
+    WHEN reason LIKE '%UserActivity%' OR reason LIKE '%HID Activity%'
+      OR reason LIKE '% lid %' OR reason LIKE '%keyboard%'        THEN 'You (lid, keyboard or trackpad)'
+    WHEN reason LIKE '%plug%'                                     THEN 'Charger plugged in'
+    WHEN reason LIKE 'Notification%'                              THEN 'A notification'
+    WHEN reason LIKE 'Maintenance Sleep%'                         THEN 'Back to sleep after maintenance'
+    WHEN reason LIKE 'Sleep Service Back to Sleep%'               THEN 'Back to sleep after a background task'
+    WHEN reason LIKE 'Idle Sleep%'                                THEN 'Idle'
+    WHEN reason LIKE 'Clamshell Sleep%'                           THEN 'Lid closed'
+    WHEN reason LIKE 'Software Sleep%'                            THEN 'Chosen from the menu'
+    ELSE coalesce(reason, 'Unknown')
+  END AS label
+FROM main.wakes;
+
+CREATE TEMP VIEW a_wakes_daily AS
+SELECT day,
+  sum(kind = 'dark')                                        AS dark_wakes,
+  sum(kind = 'dark' AND on_battery = 1)                     AS dark_on_battery,
+  round(sum(CASE WHEN kind = 'dark' THEN secs END) / 60.0)  AS dark_minutes,
+  sum(kind = 'wake')                                        AS full_wakes
+FROM a_wakes
+WHERE day > date((SELECT max(ts) FROM main.wakes), '-30 days')
+GROUP BY day ORDER BY day;
+
+CREATE TEMP VIEW a_wake_reasons AS   -- last 7 days of dark wakes
+SELECT label, count(*) AS n, sum(on_battery = 1) AS on_battery,
+  round(avg(secs)) AS avg_secs,
+  round(count(*) / 7.0, 1) AS per_day
+FROM a_wakes
+WHERE kind = 'dark' AND ts > datetime((SELECT max(ts) FROM main.wakes), '-7 days')
+GROUP BY label ORDER BY n DESC;
+
+-- A real sleep (idle, lid, menu) up to the next full wake. Maintenance naps in
+-- between are part of the session; that's the point: they cost battery.
+CREATE TEMP VIEW a_sleep_sessions AS
+WITH s AS (
+  SELECT ts, charge, on_battery FROM a_wakes
+  WHERE kind = 'sleep' AND label IN ('Idle', 'Lid closed', 'Chosen from the menu')
+),
+e AS (
+  SELECT s.ts AS start_ts, s.charge AS charge_start, s.on_battery AS battery_start,
+    (SELECT min(w.ts) FROM main.wakes w WHERE w.kind = 'wake' AND w.ts > s.ts) AS end_ts
+  FROM s
+)
+SELECT start_ts, end_ts, charge_start, charge_end, on_battery, hours, dark_wakes FROM (
+  SELECT e.start_ts, e.end_ts, e.charge_start, w.charge AS charge_end,
+    e.battery_start = 1 AND w.on_battery = 1                                  AS on_battery,
+    round((julianday(e.end_ts) - julianday(e.start_ts)) * 24, 2)              AS hours,
+    (SELECT count(*) FROM main.wakes d WHERE d.kind = 'dark' AND d.ts > e.start_ts AND d.ts < e.end_ts) AS dark_wakes,
+    -- "Idle" then "Lid closed" seconds apart is one sleep, not two
+    row_number() OVER (PARTITION BY e.end_ts ORDER BY e.start_ts) AS rn
+  FROM e JOIN main.wakes w ON w.ts = e.end_ts AND w.kind = 'wake'
+) WHERE rn = 1;
+
+CREATE TEMP TABLE a_sleep_drain AS   -- battery sessions of 2 h or more, last 30 days
+SELECT count(*) AS sessions, round(sum(hours), 1) AS hours_asleep,
+  sum(charge_start - charge_end) AS pct_lost,
+  round(1.0 * sum(charge_start - charge_end) / nullif(sum(hours), 0), 2) AS pct_per_hour,
+  round(1.0 * sum(dark_wakes) / nullif(sum(hours), 0), 1) AS dark_wakes_per_hour
+FROM a_sleep_sessions
+WHERE on_battery AND hours >= 2 AND charge_start IS NOT NULL AND charge_end IS NOT NULL
+  AND start_ts > datetime((SELECT max(ts) FROM main.wakes), '-30 days');
+
+CREATE TEMP VIEW a_blockers AS   -- last 30 days of logger samples
+SELECT coalesce(for_process, process) AS who, process, type, name,
+  count(*)                                              AS samples,
+  round(count(*) * 5 / 60.0, 1)                         AS hours,
+  round(sum(CAST(substr(ts, 12, 2) AS INTEGER) < 6) * 5 / 60.0, 1) AS overnight_hours,
+  max(ts)                                               AS last_seen
+FROM main.assertions
+WHERE ts > datetime((SELECT latest_ts FROM a_params), '-30 days')
+GROUP BY who, type, name
+ORDER BY overnight_hours DESC, hours DESC;
+
+CREATE TEMP TABLE a_power_settings AS
+WITH v AS (SELECT ' ' || coalesce((SELECT value FROM main.meta WHERE key = 'pmset_battery'), '') || ' ' AS s)
+SELECT
+  CASE WHEN instr(s, ' powernap=1 ') THEN 1 WHEN instr(s, ' powernap=0 ') THEN 0 END         AS powernap,
+  CASE WHEN instr(s, ' tcpkeepalive=1 ') THEN 1 WHEN instr(s, ' tcpkeepalive=0 ') THEN 0 END AS tcpkeepalive,
+  CASE WHEN instr(s, ' lowpowermode=1 ') THEN 1 WHEN instr(s, ' lowpowermode=0 ') THEN 0 END AS lowpowermode
+FROM v;
+
+-- The hidden-drains checklist: one row per check, with evidence and an optional fix.
+CREATE TEMP TABLE a_drains AS
+WITH dw AS (
+  SELECT count(*) / 7.0 AS per_day, sum(on_battery = 1) / 7.0 AS batt_per_day,
+    sum(secs) / 60.0 / 7.0 AS minutes_per_day, count(*) AS n
+  FROM a_wakes WHERE kind = 'dark' AND ts > datetime((SELECT max(ts) FROM main.wakes), '-7 days')
+),
+top_reason AS (SELECT label, n FROM a_wake_reasons LIMIT 1),
+blk AS (SELECT * FROM a_blockers WHERE who <> 'powerd' LIMIT 1)
+SELECT 1 AS ord, 'dark_wakes' AS id,
+  -- Frequent wakes only matter if they cost battery: judge them by measured sleep drain when there is one.
+  CASE WHEN (SELECT n FROM dw) = 0 THEN 'unknown'
+       WHEN (SELECT batt_per_day FROM dw) > 50 AND coalesce((SELECT pct_per_hour FROM a_sleep_drain), 1) >= 0.5 THEN 'watch'
+       ELSE 'good' END AS status,
+  'Background wakes while asleep' AS title,
+  CASE WHEN (SELECT n FROM dw) = 0 THEN 'No wake history imported yet; it arrives with the next daily import.'
+    ELSE printf('About %d a day over the last week, %d%% of them on battery, adding up to %d minutes awake a day. Most common cause: %s.',
+      CAST((SELECT per_day FROM dw) AS INTEGER),
+      CAST(100.0 * (SELECT batt_per_day FROM dw) / nullif((SELECT per_day FROM dw), 0) AS INTEGER),
+      CAST((SELECT minutes_per_day FROM dw) AS INTEGER),
+      (SELECT label FROM top_reason)) ||
+    CASE WHEN (SELECT pct_per_hour FROM a_sleep_drain) IS NULL THEN ''
+         WHEN (SELECT pct_per_hour FROM a_sleep_drain) < 0.5
+           THEN printf(' Battery drops only %.1f%% an hour while asleep, so they cost little.', (SELECT pct_per_hour FROM a_sleep_drain))
+         ELSE printf(' Battery drops %.1f%% an hour while asleep.', (SELECT pct_per_hour FROM a_sleep_drain)) END END AS evidence,
+  CASE WHEN (SELECT batt_per_day FROM dw) > 50 AND coalesce((SELECT pct_per_hour FROM a_sleep_drain), 1) >= 0.5
+         AND (SELECT powernap FROM a_power_settings) = 1
+    THEN 'sudo pmset -b powernap 0' END AS fix,
+  CASE WHEN (SELECT batt_per_day FROM dw) > 50 AND coalesce((SELECT pct_per_hour FROM a_sleep_drain), 1) >= 0.5 THEN
+    'Power Nap is on while on battery' ||
+    CASE WHEN (SELECT tcpkeepalive FROM a_power_settings) = 1
+      THEN '. TCP keepalive is on too, which lets network traffic wake the Mac; turning it off (sudo pmset -b tcpkeepalive 0) cuts more wakes but stops Find My from locating the Mac while it sleeps.'
+      ELSE '.' END END AS fix_note
+UNION ALL
+SELECT 2, 'sleep_blockers',
+  CASE WHEN (SELECT count(*) FROM main.assertions) = 0 THEN 'unknown'
+       WHEN coalesce((SELECT overnight_hours FROM blk), 0) >= 2 THEN 'watch' ELSE 'good' END,
+  'Apps keeping the Mac awake',
+  CASE WHEN (SELECT count(*) FROM main.assertions) = 0 THEN 'Sampling started; results appear after a few logger runs.'
+       WHEN (SELECT who FROM blk) IS NULL THEN 'No app held the Mac awake in the last 30 days.'
+       ELSE (SELECT printf('%s held "%s" for %s h in the last 30 days%s.', who, coalesce(nullif(name, ''), type), hours,
+              CASE WHEN overnight_hours > 0 THEN printf(', %s h of it after midnight', overnight_hours) ELSE '' END) FROM blk) END,
+  NULL,
+  CASE WHEN coalesce((SELECT overnight_hours FROM blk), 0) >= 2
+    THEN 'Quitting the app, pausing what it plays, or checking its "prevent sleep" setting releases it.' END
+UNION ALL
+SELECT 3, 'sleep_drain',
+  CASE WHEN coalesce((SELECT sessions FROM a_sleep_drain), 0) = 0 THEN 'unknown'
+       WHEN (SELECT pct_per_hour FROM a_sleep_drain) >= 1.0 THEN 'watch' ELSE 'good' END,
+  'Battery drain while asleep',
+  CASE WHEN coalesce((SELECT sessions FROM a_sleep_drain), 0) = 0 THEN 'Needs a few nights asleep on battery to measure.'
+       ELSE (SELECT printf('%.1f%% an hour across %d sleeps on battery (%.0f hours), with about %.0f background wakes an hour.',
+              pct_per_hour, sessions, hours_asleep, dark_wakes_per_hour) FROM a_sleep_drain) END,
+  NULL,
+  CASE WHEN (SELECT pct_per_hour FROM a_sleep_drain) >= 1.0 THEN 'A sleeping Apple Silicon Mac usually loses well under 1% an hour; background wakes are the usual cause.' END
+ORDER BY ord;
+
 -- ── Status chips + verdict ───────────────────────────────────────────────────
 CREATE TEMP TABLE a_recent AS   -- last 30 days, for "how is it doing now"
 SELECT
@@ -307,7 +454,9 @@ SELECT
   (SELECT swap_p95_mb FROM a_monthly ORDER BY month DESC LIMIT 1)              AS swap_p95_mb,
   round(100.0 * sum(mem_pressure_level > 1) / nullif(count(mem_pressure_level), 0), 1) AS pressure_warn_pct,
   (SELECT count(*) FROM a_nights WHERE day > date((SELECT today FROM a_params), '-7 days') AND awake_minutes >= 30) AS awake_nights_7d,
-  (SELECT count(*) FROM a_spikes WHERE ts >= datetime((SELECT latest_ts FROM a_params), '-30 days') AND cause = 'app') AS app_spikes_30d
+  (SELECT count(*) FROM a_spikes WHERE ts >= datetime((SELECT latest_ts FROM a_params), '-30 days') AND cause = 'app') AS app_spikes_30d,
+  (SELECT round(sum(on_battery = 1) / 7.0) FROM a_wakes WHERE kind = 'dark' AND ts > datetime((SELECT max(ts) FROM main.wakes), '-7 days')) AS dark_wakes_batt_per_day,
+  (SELECT pct_per_hour FROM a_sleep_drain) AS sleep_drain_pct_per_hour
 FROM x WHERE ts >= datetime((SELECT latest_ts FROM a_params), '-30 days');
 
 -- Every area always gets a row; 'unknown' when there isn't enough data to judge.
@@ -350,8 +499,15 @@ SELECT 'cpu',
 FROM a_recent
 UNION ALL
 SELECT 'sleep',
-  CASE WHEN load_avg IS NULL THEN 'unknown' WHEN awake_nights_7d >= 4 THEN 'watch' ELSE 'good' END,
+  CASE WHEN load_avg IS NULL THEN 'unknown'
+       WHEN awake_nights_7d >= 4 THEN 'watch'
+       WHEN coalesce(dark_wakes_batt_per_day, 0) > 50 AND coalesce(sleep_drain_pct_per_hour, 1) >= 0.5 THEN 'watch'
+       ELSE 'good' END,
   CASE WHEN load_avg IS NULL THEN 'No nights logged yet'
+       WHEN sleep_drain_pct_per_hour IS NOT NULL
+         THEN printf('Loses %.1f%% an hour asleep; awake past midnight %d of the last 7 nights', sleep_drain_pct_per_hour, awake_nights_7d)
+       WHEN coalesce(dark_wakes_batt_per_day, 0) > 50
+         THEN printf('About %d background wakes a day on battery', CAST(dark_wakes_batt_per_day AS INTEGER))
        ELSE printf('Awake past midnight on %d of the last 7 nights', awake_nights_7d) END
 FROM a_recent;
 

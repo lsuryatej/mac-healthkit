@@ -246,6 +246,17 @@ details.more summary::before { content: ""; width: 6px; height: 6px; border-righ
 details.more[open] summary::before { transform: rotate(45deg); }
 details.more summary:hover { color: var(--ink); }
 
+/* ── Hidden drains checklist ──────────────────────────────────────────── */
+.drains { list-style: none; padding: 0; margin: 0; }
+.drains li { display: grid; grid-template-columns: 18px 1fr; gap: 4px 12px; padding: 18px 0; border-top: 1px solid var(--line-soft); }
+.drains li:first-child { border-top: 0; padding-top: 4px; }
+.drains h3 { font-size: 15px; font-weight: 600; }
+.drains .ev { grid-column: 2; color: var(--ink-2); max-width: 72ch; }
+.drains .fix { grid-column: 2; margin-top: 8px; display: grid; gap: 6px; }
+.drains code.cmd { display: inline-block; justify-self: start; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 13px;
+  background: var(--raised); border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; user-select: all; }
+.drains .note { font-size: 13px; color: var(--ink-3); max-width: 72ch; }
+
 /* ── Empty / no data ──────────────────────────────────────────────────── */
 .nodata { padding: 96px 0; max-width: 56ch; }
 .nodata h1 { font-size: 26px; margin-bottom: 12px; }
@@ -260,7 +271,7 @@ footer { max-width: 1120px; margin: 0 auto; padding: 24px; color: var(--ink-3); 
     <div class="brand">mac-healthkit <span>· Mac health</span></div>
     <nav class="nav" aria-label="Sections">
       <a href="#battery">Battery</a><a href="#storage">Storage</a><a href="#memory">Memory &amp; CPU</a>
-      <a href="#nights">Nights</a><a href="#spikes">Spikes</a><a href="#apps">Apps</a>
+      <a href="#nights">Sleep</a><a href="#drains">Hidden drains</a><a href="#spikes">Spikes</a><a href="#apps">Apps</a>
       <a href="#months">Month by month</a><a href="#data">Data</a>
     </nav>
     <button class="theme-btn" id="theme" type="button" aria-label="Switch colour theme">Auto</button>
@@ -513,7 +524,8 @@ footer { max-width: 1120px; margin: 0 auto; padding: 24px; color: var(--ink-3); 
         };
         bar.addEventListener("pointermove", tipOn); bar.addEventListener("focus", () => tipOn());
         bar.addEventListener("pointerleave", hideTip); bar.addEventListener("blur", hideTip);
-        s("text", { x: cx, y: H - 8, "text-anchor": "middle" }, g).textContent = it.short;
+        if (!o.labelEvery || i % o.labelEvery === 0 || i === o.items.length - 1)
+          s("text", { x: cx, y: H - 8, "text-anchor": "middle" }, g).textContent = it.short;
       });
       for (const th of o.thresholds || []) {
         s("line", { class: "threshold", x1: m.l, x2: W - m.r, y1: y(th.y), y2: y(th.y) }, svg);
@@ -770,12 +782,67 @@ footer { max-width: 1120px; margin: 0 auto; padding: 24px; color: var(--ink-3); 
     const host = h("div", { class: "chart" });
     if (days.length) heatmap(host, { label: "Hours the Mac was awake, last 4 weeks", days, grid });
     else host.append(emptyChart("The awake-hours map fills in over the first few days."));
-    app.append(block("nights", "Nights", summary,
-      h("h3", { class: "chart-title" }, "When the Mac was awake, last 4 weeks"), host,
+    // Background (dark) wakes, their causes, and what drained while asleep.
+    const wd = D.wakes_daily || [], wr = D.wake_reasons || [], sd = D.sleep_drain || {}, bl = (D.blockers || []).filter((b) => b.who !== "powerd");
+    const wakeHost = h("div", { class: "chart" });
+    if (wd.length) {
+      barChart(wakeHost, {
+        label: "Background wakes per day", height: 180, labelEvery: 7,
+        yMax: Math.max(10, Math.ceil(Math.max(...wd.map((r) => r.dark_wakes)) / 50) * 50),
+        valFmt: (v) => n0(v), valLabel: "background wakes",
+        items: wd.map((r) => ({ label: fmtDayY(day(r.day)), short: fmtDay(day(r.day)), value: r.dark_wakes,
+          extra: [{ value: n0(r.dark_minutes) + " min", label: "awake in total", color: "transparent" },
+                  { value: n0(r.dark_on_battery), label: "on battery", color: "transparent" }] })),
+      });
+    } else wakeHost.append(emptyChart("Wake history is imported once a day from macOS's power log."));
+    const sleepFacts = h("dl", { class: "facts" });
+    if (sd.sessions) {
+      sleepFacts.append(
+        h("div", {}, h("dt", {}, "Battery used while asleep"), h("dd", {}, `${n1(sd.pct_per_hour)}% an hour`, h("small", {}, `${sd.sessions} sleeps on battery, ${n0(sd.hours_asleep)} hours`))),
+        h("div", {}, h("dt", {}, "Background wakes while asleep"), h("dd", {}, `${n0(sd.dark_wakes_per_hour)} an hour`, h("small", {}, "short check-ins, screen off"))));
+    }
+    if (wr.length) sleepFacts.append(h("div", {}, h("dt", {}, "Most common cause"), h("dd", { style: "font-size:16px" }, wr[0].label, h("small", {}, `${n0(wr[0].per_day)} a day`))));
+    const reasons = wr.length ? table([
+      { label: "Why it woke (last 7 days)", get: (r) => r.label },
+      { label: "Per day", num: true, get: (r) => n1(r.per_day) },
+      { label: "Typical length", num: true, get: (r) => r.avg_secs == null ? "–" : `${n0(r.avg_secs)} s` },
+    ], wr) : null;
+    const blockers = bl.length ? table([
+      { label: "Kept awake by", get: (r) => r.who !== r.process ? h("span", {}, r.who, h("span", { class: "muted" }, ` via ${r.process}`)) : r.who },
+      { label: "What", get: (r) => h("span", { class: "mono" }, r.name || r.type) },
+      { label: "Hours", num: true, get: (r) => n1(r.hours) },
+      { label: "After midnight", num: true, get: (r) => n1(r.overnight_hours) },
+    ], bl.slice(0, 8)) : h("p", { class: "soft" }, "No app has held the Mac awake since sampling began.");
+
+    app.append(block("nights", "Sleep", summary,
+      h("div", { class: "grid" },
+        h("div", { class: "span-8" }, h("h3", { class: "chart-title" }, "Background wakes per day"), wakeHost),
+        h("div", { class: "span-4" }, sleepFacts)),
+      h("div", { class: "grid", style: "margin-top:32px" },
+        h("div", { class: "span-6" }, reasons || emptyChart("Wake causes appear after the first daily import.")),
+        h("div", { class: "span-6" }, h("h3", { class: "chart-title" }, "Apps holding the Mac awake (last 30 days)"), blockers)),
+      h("h3", { class: "chart-title", style: "margin-top:40px" }, "When the Mac was awake, last 4 weeks"), host,
       h("div", { class: "legend" },
         ...[0, 1, 2, 3, 4].map((l) => { const i = h("i", { class: "sq" }); i.style.background = `var(--heat-${l})`; return h("span", {}, i, ["asleep", "a few min", "up to half", "most", "the whole hour"][l]); }),
         h("span", { class: "muted" }, "Dashed box: midnight to 6 am")),
       h("p", { class: "caption" }, "Built from logger samples, which only happen while the Mac is awake. A media player or a tab holding audio is the usual reason for long nights.")));
+  }
+
+  /* ── Hidden drains ────────────────────────────────────────────────── */
+  {
+    const dr = D.drains || [];
+    const flagged = dr.filter((d) => d.status === "watch" || d.status === "bad").length;
+    const list = h("ul", { class: "drains" });
+    for (const d of dr) {
+      const fix = (d.fix || d.fix_note) ? h("div", { class: "fix" },
+        d.fix ? h("code", { class: "cmd", title: "Run this in Terminal if you want to" }, d.fix) : null,
+        d.fix_note ? h("p", { class: "note" }, d.fix_note) : null) : null;
+      list.append(h("li", {}, icon(d.status), h("h3", {}, d.title), h("p", { class: "ev" }, d.evidence), fix));
+    }
+    app.append(block("drains", "Hidden drains",
+      dr.length ? (flagged ? `${flagged} of ${dr.length} checks found something worth changing. Fixes are optional; mac-healthkit never changes settings itself.`
+                           : `All ${dr.length} checks look fine.`) : "",
+      dr.length ? list : emptyChart("Checks appear after the first logger run.")));
   }
 
   /* ── Spikes ───────────────────────────────────────────────────────── */
