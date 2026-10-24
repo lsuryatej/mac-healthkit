@@ -184,5 +184,38 @@ for i in $(seq 10 39); do
 done
 check "app that adds watts on battery is flagged" "NordVPN|3.5|watch" "$(a "SELECT p.app, p.extra_w, d.status FROM a_app_power p, a_drains d WHERE d.id = 'app_power' LIMIT 1")"
 
+echo "weekly scan"
+H="$T/scanhome"; A="$T/scanapps"
+mkdir -p "$A/Slack.app/Contents/Frameworks/Electron Framework.framework" "$A/OBS.app/Contents/Frameworks/Chromium Embedded Framework.framework" \
+         "$A/Arc.app/Contents" "$A/TextEdit.app/Contents" "$H/Library/LaunchAgents" "$H/proj/node_modules/x" "$H/proj/src" "$H/.npm"
+touch "$H/Library/LaunchAgents/com.example.helper.plist"
+head -c 2097152 /dev/zero > "$H/proj/node_modules/x/blob"; head -c 1048576 /dev/zero > "$H/.npm/cache"
+source "$REPO/scripts/lib/scan.sh"
+MHK_SCAN_HOME="$H" MHK_SCAN_APPS="$A" mhk_weekly_scan --force
+check "Chromium apps found (Electron, CEF, browser), others ignored" "Arc:browser OBS:CEF Slack:Electron" \
+  "$(q "SELECT group_concat(name || ':' || detail, ' ') FROM (SELECT * FROM scan_items WHERE kind = 'chromium' ORDER BY name)")"
+check "dev folder found with its size" "proj/node_modules|1" "$(q "SELECT name, size_kb >= 2048 FROM scan_items WHERE kind = 'devdir'")"
+check "npm cache measured" "~/.npm|1" "$(q "SELECT detail, size_kb >= 1024 FROM scan_items WHERE kind = 'disk' AND name = 'npm cache'")"
+check "first scan: agents recorded, nothing flagged yet" "good" "$(a "SELECT status FROM a_drains WHERE id = 'agents'")"
+q "UPDATE scan_items SET taken_on = date(taken_on, '-7 days')"
+touch "$H/Library/LaunchAgents/com.sneaky.updater.plist"
+MHK_SCAN_HOME="$H" MHK_SCAN_APPS="$A" mhk_weekly_scan --force
+check "agent added since last week is flagged" "watch|New since last week: com.sneaky.updater." "$(a "SELECT status, evidence FROM a_drains WHERE id = 'agents'")"
+check "scan skips when run again within a week" "0" "$(MHK_SCAN_HOME="$H" MHK_SCAN_APPS="$A" mhk_weekly_scan; echo $?)"
+
+echo "logger end to end (as launchd runs it: /bin/bash, errors swallowed)"
+# Every collector inside the logger hides its errors so a failure never costs
+# the CSV row, which also means a broken collector fails silently. Run the
+# real logger in a throwaway home and check each table actually got written.
+L="$T/loggerhome"; mkdir -p "$L/.mac-healthkit"
+HOME="$L" MHK_DB="$L/.mac-healthkit/mhk.db" MHK_DATA_DIR="$L/.mac-healthkit" /bin/bash "$REPO/scripts/mac_logger.sh"
+lq() { sqlite3 "$L/.mac-healthkit/mhk.db" "$1"; }
+check "sample row written" "1" "$(lq 'SELECT count(*) FROM samples')"
+check "app roll-up written" "1" "$(lq 'SELECT count(*) > 0 FROM app_samples')"
+check "power sample written" "1" "$(lq 'SELECT count(*) FROM power_samples')"
+check "wake history imported" "1" "$(lq 'SELECT count(*) > 0 FROM wakes')"
+check "weekly scan ran" "1" "$(lq "SELECT count(*) > 0 FROM scan_items WHERE kind = 'agent'")"
+check "CSV row matches schema" "21" "$(tail -1 "$L/.mac-healthkit/logs/health.csv" | awk -F, '{print NF}')"
+
 echo
 [ "$FAILS" -eq 0 ] && echo "all passed" || { echo "$FAILS failed"; exit 1; }

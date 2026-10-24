@@ -68,6 +68,10 @@ SECTIONS=(
   "drain_monthly|array|SELECT * FROM a_drain_monthly"
   "charger|object|SELECT * FROM a_charger LIMIT 1"
   "app_power|array|SELECT * FROM a_app_power LIMIT 10"
+  "chromium|array|SELECT * FROM a_chromium"
+  "agents_new|array|SELECT * FROM a_agents_new"
+  "devdirs|array|SELECT * FROM a_devdirs WHERE indexed_files > 0 LIMIT 50"
+  "hidden_disk|array|SELECT * FROM a_hidden_disk"
   "settings|object|SELECT (SELECT value FROM main.meta WHERE key = 'tab_attribution') AS tab_attribution, (SELECT count(*) FROM main.leaks) AS leaks_ever LIMIT 1"
 )
 

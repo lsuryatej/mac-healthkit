@@ -233,6 +233,13 @@ mhk_assertions_sample "$TIMESTAMP" 2>/dev/null || true
 mhk_power_sample "$TIMESTAMP" "${BATTERY_RAW:-}" 2>/dev/null || true
 mhk_wakes_import 2>/dev/null || true
 
+# ── Weekly hidden-drains scan (~20 s CPU once a week, niced) ──────────────────
+# Own niced process (launchd runs /bin/bash 3.2, which has no $BASHPID to renice).
+if [ ! -f "$MHK_STATE_DIR/scan_last" ] || [ $(( $(date '+%s') - $(stat -f%m "$MHK_STATE_DIR/scan_last") )) -ge 604800 ]; then
+  MHK_DB="$MHK_DB" MHK_DATA_DIR="$MHK_DATA_DIR" nice -n 19 /bin/bash -c \
+    'source "$1/lib/db.sh"; source "$1/lib/scan.sh"; mhk_weekly_scan' _ "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null || true
+fi
+
 # ── Keep the dashboard fresh (every 3 h, only once `mhk ui` has created it) ──
 # ~0.6 s CPU per rebuild, niced; `mhk ui` always rebuilds on open, so this only
 # keeps a bookmarked copy from going stale.

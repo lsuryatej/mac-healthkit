@@ -452,6 +452,65 @@ FROM per, tot
 WHERE per.n_act >= 12 AND tot.n - per.n_act >= 12
 ORDER BY extra_w DESC;
 
+-- ── Weekly scan: Chromium copies, agents, dev folders, hidden disk (schema 5) ─
+CREATE TEMP TABLE a_scan_dates AS
+SELECT (SELECT max(taken_on) FROM main.scan_items) AS latest,
+       (SELECT max(taken_on) FROM main.scan_items WHERE taken_on < (SELECT max(taken_on) FROM main.scan_items)) AS previous;
+
+-- Installed apps with their own Chromium, and how often each was running
+-- (share of per-app samples in the last 7 days) with its typical memory.
+CREATE TEMP VIEW a_chromium AS
+WITH win AS (SELECT DISTINCT ts FROM main.app_samples WHERE ts > datetime((SELECT latest_ts FROM a_params), '-7 days')),
+n AS (SELECT count(*) AS n FROM win)
+SELECT c.name AS app, c.detail AS kind,
+  round(100.0 * count(a.ts) / nullif((SELECT n FROM n), 0)) AS running_pct,
+  round(avg(a.mem_mb))                                       AS mem_avg_mb
+FROM main.scan_items c
+LEFT JOIN main.app_samples a ON a.app = c.name AND a.ts IN (SELECT ts FROM win)
+WHERE c.kind = 'chromium' AND c.taken_on = (SELECT latest FROM a_scan_dates)
+GROUP BY c.name, c.detail
+ORDER BY running_pct DESC, c.name;
+
+CREATE TEMP TABLE a_chromium_load AS   -- how many Chromium copies run at once, typically
+WITH per AS (
+  SELECT a.ts, count(*) AS copies, sum(a.mem_mb) AS mem
+  FROM main.app_samples a JOIN main.scan_items c ON c.name = a.app AND c.kind = 'chromium'
+    AND c.taken_on = (SELECT latest FROM a_scan_dates)
+  WHERE a.ts > datetime((SELECT latest_ts FROM a_params), '-7 days')
+  GROUP BY a.ts
+)
+SELECT round(avg(copies), 1) AS copies_avg, max(copies) AS copies_max, round(avg(mem) / 1024.0, 1) AS mem_avg_gb,
+  (SELECT count(*) FROM main.scan_items WHERE kind = 'chromium' AND taken_on = (SELECT latest FROM a_scan_dates)) AS installed,
+  (SELECT count(*) FROM main.scan_items WHERE kind = 'chromium' AND detail = 'Electron' AND taken_on = (SELECT latest FROM a_scan_dates)) AS electron
+FROM per;
+
+CREATE TEMP VIEW a_agents_new AS
+SELECT name, detail FROM main.scan_items
+WHERE kind = 'agent' AND taken_on = (SELECT latest FROM a_scan_dates)
+  AND (SELECT previous FROM a_scan_dates) IS NOT NULL
+  AND name NOT IN (SELECT name FROM main.scan_items WHERE kind = 'agent' AND taken_on = (SELECT previous FROM a_scan_dates))
+ORDER BY name;
+
+CREATE TEMP VIEW a_devdirs AS
+SELECT name AS path, round(size_kb / 1048576.0, 2) AS size_gb, count AS indexed_files
+FROM main.scan_items WHERE kind = 'devdir' AND taken_on = (SELECT latest FROM a_scan_dates)
+ORDER BY indexed_files DESC, size_kb DESC;
+
+CREATE TEMP TABLE a_spotlight AS
+SELECT
+  (SELECT count(*) FROM a_devdirs WHERE indexed_files > 0)                         AS indexed_dirs,
+  (SELECT coalesce(sum(indexed_files), 0) FROM a_devdirs)                          AS indexed_files,
+  (SELECT count(*) FROM a_devdirs)                                                 AS dev_dirs,
+  (SELECT round(coalesce(sum(size_gb), 0), 1) FROM a_devdirs)                      AS dev_gb,
+  (SELECT round(100.0 * sum(top_cpu_proc IN ('mds_stores', 'mds', 'mdworker_shared', 'mdworker')) / nullif(count(*), 0), 2)
+     FROM x WHERE ts > datetime((SELECT latest_ts FROM a_params), '-30 days'))     AS indexer_top_pct;
+
+CREATE TEMP VIEW a_hidden_disk AS
+SELECT name AS item, detail AS path, round(size_kb / 1048576.0, 1) AS size_gb, count,
+  name = 'Homebrew downloads' AS nested            -- already inside "Caches (all apps)"
+FROM main.scan_items WHERE kind = 'disk' AND taken_on = (SELECT latest FROM a_scan_dates)
+ORDER BY size_kb DESC;
+
 -- The hidden-drains checklist: one row per check, with evidence and an optional fix.
 CREATE TEMP TABLE a_drains AS
 WITH dw AS (
@@ -532,6 +591,60 @@ SELECT 5, 'app_power',
   NULL,
   CASE WHEN (SELECT max(extra_w) FROM a_app_power) >= 3
     THEN 'This is a correlation across samples, not a measurement of the app alone, but an app that keeps showing up here is worth checking.' END
+UNION ALL
+SELECT 6, 'chromium',
+  CASE WHEN (SELECT latest FROM a_scan_dates) IS NULL THEN 'unknown'
+       WHEN coalesce((SELECT copies_avg FROM a_chromium_load), 0) >= 4 THEN 'watch' ELSE 'good' END,
+  'Copies of Chromium',
+  CASE WHEN (SELECT latest FROM a_scan_dates) IS NULL THEN 'Counted in the weekly scan.'
+       ELSE (SELECT printf('%d installed apps each ship their own Chromium (%d of them Electron apps)', installed, electron) ||
+              CASE WHEN copies_avg IS NOT NULL THEN printf('. Typically %.1f run at once, using about %.1f GB together.', copies_avg, mem_avg_gb)
+                   ELSE '. How many run at once appears after a few hours of per-app samples.' END
+             FROM a_chromium_load) END,
+  NULL,
+  CASE WHEN coalesce((SELECT copies_avg FROM a_chromium_load), 0) >= 4
+    THEN 'Each one carries its own browser engine. Using the web version of an app you already have open in a browser tab saves a whole copy.' END
+UNION ALL
+SELECT 7, 'spotlight',
+  CASE WHEN (SELECT latest FROM a_scan_dates) IS NULL THEN 'unknown'
+       WHEN (SELECT indexed_files FROM a_spotlight) >= 50000 THEN 'watch' ELSE 'good' END,
+  'Spotlight indexing code folders',
+  CASE WHEN (SELECT latest FROM a_scan_dates) IS NULL THEN 'Checked in the weekly scan.'
+       WHEN (SELECT indexed_dirs FROM a_spotlight) = 0
+         THEN (SELECT printf('None of your %d dependency and build folders are indexed.', dev_dirs) FROM a_spotlight)
+       ELSE (SELECT printf('%d of your %d dependency and build folders are indexed: %s files, the most in %s (%s). Spotlight''s indexer was the busiest process in %.1f%% of samples this month.',
+              s.indexed_dirs, s.dev_dirs, printf('%,d', s.indexed_files), d.path, printf('%,d', d.indexed_files), coalesce(s.indexer_top_pct, 0))
+             FROM a_spotlight s, (SELECT * FROM a_devdirs LIMIT 1) d) END,
+  NULL,
+  CASE WHEN (SELECT indexed_files FROM a_spotlight) >= 50000
+    THEN 'Every install or build re-indexes these files. Add the folders (or the folder that holds your projects) under System Settings > Spotlight > Search Privacy.' END
+UNION ALL
+SELECT 8, 'agents',
+  CASE WHEN (SELECT latest FROM a_scan_dates) IS NULL THEN 'unknown'
+       WHEN (SELECT count(*) FROM a_agents_new) > 0 THEN 'watch' ELSE 'good' END,
+  'New background items',
+  CASE WHEN (SELECT latest FROM a_scan_dates) IS NULL THEN 'Checked in the weekly scan.'
+       WHEN (SELECT previous FROM a_scan_dates) IS NULL
+         THEN printf('%d launch agents and daemons are installed. Anything new will be flagged from next week''s scan.',
+                (SELECT count(*) FROM main.scan_items WHERE kind = 'agent' AND taken_on = (SELECT latest FROM a_scan_dates)))
+       WHEN (SELECT count(*) FROM a_agents_new) = 0 THEN 'Nothing new since last week.'
+       ELSE 'New since last week: ' || (SELECT group_concat(name, ', ') FROM a_agents_new) || '.' END,
+  NULL,
+  CASE WHEN (SELECT count(*) FROM a_agents_new) > 0
+    THEN 'Usually added by an app you installed. If you don''t recognise one, check System Settings > General > Login Items & Extensions.' END
+UNION ALL
+SELECT 9, 'hidden_disk',
+  CASE WHEN (SELECT latest FROM a_scan_dates) IS NULL THEN 'unknown'
+       WHEN (SELECT sum(size_gb) FROM a_hidden_disk WHERE NOT nested) >= 20 THEN 'watch' ELSE 'good' END,
+  'Space taken by caches',
+  CASE WHEN (SELECT latest FROM a_scan_dates) IS NULL THEN 'Measured in the weekly scan.'
+       ELSE printf('About %.0f GB in caches and system files: ', (SELECT sum(size_gb) FROM a_hidden_disk WHERE NOT nested)) ||
+            (SELECT group_concat(printf('%s %.1f GB', lower(substr(item, 1, 1)) || substr(item, 2), size_gb), ', ')
+               FROM (SELECT * FROM a_hidden_disk WHERE NOT nested AND size_gb >= 1 ORDER BY size_gb DESC LIMIT 3)) ||
+            printf('. Dependency and build folders hold another %.0f GB.', (SELECT dev_gb FROM a_spotlight)) END,
+  CASE WHEN (SELECT size_gb FROM a_hidden_disk WHERE item = 'npm cache') >= 2 THEN 'npm cache clean --force' END,
+  CASE WHEN (SELECT sum(size_gb) FROM a_hidden_disk WHERE NOT nested) >= 20
+    THEN 'Caches rebuild on their own, so clearing them is safe; the next installs are just slower.' END
 ORDER BY ord;
 
 -- ── Status chips + verdict ───────────────────────────────────────────────────

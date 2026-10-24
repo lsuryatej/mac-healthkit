@@ -137,7 +137,23 @@ CREATE TABLE IF NOT EXISTS power_samples (
   max_capacity_mah    INTEGER
 ) WITHOUT ROWID;
 
+-- Weekly scan results (db schema 5). kind:
+--   'chromium' an installed app that ships its own Chromium (detail: Electron / CEF / browser)
+--   'agent'    a launchd plist in a LaunchAgents / LaunchDaemons folder (detail: where)
+--   'devdir'   a dependency or build folder under ~ (count: files Spotlight has indexed)
+--   'disk'     a cache or system file that takes space without showing up anywhere obvious
+CREATE TABLE IF NOT EXISTS scan_items (
+  taken_on TEXT NOT NULL,     -- 'YYYY-MM-DD'
+  kind     TEXT NOT NULL,
+  name     TEXT NOT NULL,
+  detail   TEXT,
+  size_kb  INTEGER,
+  count    INTEGER,
+  PRIMARY KEY (taken_on, kind, name)
+) WITHOUT ROWID;
+
 INSERT OR IGNORE INTO meta (key, value) VALUES ('db_schema_version', '1');
+UPDATE meta SET value = '5' WHERE key = 'db_schema_version' AND CAST(value AS INTEGER) < 5;
 UPDATE meta SET value = '4' WHERE key = 'db_schema_version' AND CAST(value AS INTEGER) < 4;
 UPDATE meta SET value = '3' WHERE key = 'db_schema_version' AND CAST(value AS INTEGER) < 3;
 UPDATE meta SET value = '2' WHERE key = 'db_schema_version' AND CAST(value AS INTEGER) < 2;

@@ -872,6 +872,31 @@ footer { max-width: 1120px; margin: 0 auto; padding: 24px; color: var(--ink-3); 
         { label: "Difference", num: true, get: (r) => (r.extra_w > 0 ? "+" : "") + n1(r.extra_w) + " W" },
       ], ap),
       h("p", { class: "caption" }, "Whole-Mac power, compared between samples where the app used at least 3% CPU and all other samples on battery. Apps that run together share the credit.")] : [];
+    // Details behind the weekly-scan checks, folded away until wanted.
+    const gbf = (v) => v == null ? "–" : v >= 1 ? `${n1(v)} GB` : `${n0(v * 1024)} MB`;
+    const mb = (v) => v == null ? "–" : v >= 1024 ? `${n1(v / 1024)} GB` : `${n0(v)} MB`;
+    const chrom = D.chromium || [], dev = D.devdirs || [], hd = D.hidden_disk || [], newAgents = D.agents_new || [];
+    if (chrom.length) extra.push(h("details", { class: "more" }, h("summary", {}, `Apps with their own Chromium (${chrom.length})`),
+      table([
+        { label: "App", get: (r) => r.app },
+        { label: "Engine", get: (r) => r.kind === "browser" ? "Chromium browser" : r.kind },
+        { label: "Running, last 7 days", num: true, get: (r) => r.running_pct ? `${n0(r.running_pct)}% of the time` : "not seen" },
+        { label: "Memory when running", num: true, get: (r) => r.mem_avg_mb == null ? "–" : mb(r.mem_avg_mb) },
+      ], chrom)));
+    if (dev.length) extra.push(h("details", { class: "more" }, h("summary", {}, `Code folders Spotlight is indexing (${dev.length})`),
+      table([
+        { label: "Folder", get: (r) => h("span", { class: "mono" }, "~/" + r.path) },
+        { label: "Indexed files", num: true, get: (r) => n0(r.indexed_files) },
+        { label: "Size", num: true, get: (r) => gbf(r.size_gb) },
+      ], dev)));
+    if (hd.length) extra.push(h("details", { class: "more" }, h("summary", {}, "Caches and system files"),
+      table([
+        { label: "What", get: (r) => r.nested ? h("span", { class: "soft" }, `${r.item} (part of Caches)`) : r.item },
+        { label: "Where", get: (r) => h("span", { class: "mono muted" }, r.path || "") },
+        { label: "Size", num: true, get: (r) => r.item.startsWith("Time Machine") ? `${n0(r.count)} snapshots` : gbf(r.size_gb) },
+      ], hd)));
+    if (newAgents.length) extra.push(h("details", { class: "more", open: "" }, h("summary", {}, `New background items (${newAgents.length})`),
+      table([{ label: "Item", get: (r) => h("span", { class: "mono" }, r.name) }, { label: "Installed in", get: (r) => r.detail }], newAgents)));
     app.append(block("drains", "Hidden drains",
       dr.length ? (flagged ? `${flagged} of ${dr.length} checks found something worth changing. Fixes are optional; mac-healthkit never changes settings itself.`
                            : `All ${dr.length} checks look fine.`) : "",
