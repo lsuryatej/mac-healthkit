@@ -13,23 +13,8 @@
 # Part of mac-healthkit: https://github.com/lsuryatej/mac-healthkit
 # License: GPL-3.0
 
-MHK_DATA_DIR="${MHK_DATA_DIR:-$HOME/.mac-healthkit}"
+source "$(dirname "${BASH_SOURCE[0]}")/config.sh"
 MHK_STATE_DIR="${MHK_STATE_DIR:-$MHK_DATA_DIR/state}"
-MHK_CONFIG="$MHK_DATA_DIR/config"
-
-mhk_config_get() {   # mhk_config_get KEY DEFAULT
-  local v
-  v=$(awk -F= -v k="$1" '$1 == k { v = $2 } END { print v }' "$MHK_CONFIG" 2>/dev/null)
-  printf '%s' "${v:-$2}"
-}
-mhk_config_set() {   # mhk_config_set KEY VALUE
-  mkdir -p "$MHK_DATA_DIR"; touch "$MHK_CONFIG"
-  if grep -q "^$1=" "$MHK_CONFIG"; then
-    sed -i '' "s|^$1=.*|$1=$2|" "$MHK_CONFIG"
-  else
-    printf '%s=%s\n' "$1" "$2" >> "$MHK_CONFIG"
-  fi
-}
 
 mhk_tabs_enabled()   { [ "$(mhk_config_get tab_attribution 0)" = "1" ]; }
 mhk_tabs_supported() { case "$1" in Arc|Dia|"Google Chrome"|"Brave Browser") return 0 ;; esac; return 1; }

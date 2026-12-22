@@ -203,6 +203,63 @@ MHK_SCAN_HOME="$H" MHK_SCAN_APPS="$A" mhk_weekly_scan --force
 check "agent added since last week is flagged" "watch|New since last week: com.sneaky.updater." "$(a "SELECT status, evidence FROM a_drains WHERE id = 'agents'")"
 check "scan skips when run again within a week" "0" "$(MHK_SCAN_HOME="$H" MHK_SCAN_APPS="$A" mhk_weekly_scan; echo $?)"
 
+echo "weekly report"
+# Thin data: the report still renders every section and says it is collecting.
+thin=$(bash "$REPO/scripts/mac_report.sh")
+check "report has every section, even when the last action has no fix command" "VERDICT|AT A GLANCE|THIS WEEK AGAINST LAST WEEK|WORTH DOING|WHAT HAPPENED|PIPELINE CHECK" \
+  "$(printf '%s\n' "$thin" | grep -E '^[A-Z][A-Z ]+$' | paste -sd '|' -)"
+check "thin data says it is still collecting" "1" "$(printf '%s\n' "$thin" | sed -n '/^VERDICT/,/^$/p' | grep -c 'Collecting data')"
+
+# Two weeks of data: load was 4.0 last week and 2.0 this week; cycles 3 then 2.
+G="$T/reporthome"; RICH="$G/.mac-healthkit/mhk.db"; mkdir -p "$G/.mac-healthkit"
+MHK_DB="$RICH" HOME="$G" bash -c "source '$REPO/scripts/lib/db.sh'; mhk_db_init"
+sqlite3 "$RICH" "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 4319)
+  INSERT INTO samples (ts, load_1m, load_5m, load_15m, mem_free_pct, swap_used_mb, top_cpu_proc, top_cpu_pct, top_mem_proc, top_mem_mb,
+                       gpu_util_pct, thermal_level, battery_pct, battery_health_pct, disk_free_gb, power_source, mem_pressure_level, battery_cycle_count, source)
+  SELECT datetime('2026-10-06 12:00:00', '+' || (i * 5) || ' minutes'), CASE WHEN i >= 2304 THEN 2.0 ELSE 4.0 END, 2, 2, 60, 500,
+         'WindowServer', 5, 'Dia', 900, 10, 0, 80, 91, 70, 'ac', 1, 150 + i / 720, 'logger' FROM n;"
+rich=$(MHK_DB="$RICH" HOME="$G" bash "$REPO/scripts/mac_report.sh")
+check "week against week: load fell from 4.0 to 2.0, marked better" "Average CPU load 2.0 4.0 ▼ 2.0, better" \
+  "$(printf '%s\n' "$rich" | grep 'Average CPU load' | tr -s ' ' | sed 's/^ //')"
+check "cycles added compared" "Charge cycles added 2 3 ▼ 1, better" "$(printf '%s\n' "$rich" | grep 'Charge cycles added' | tr -s ' ' | sed 's/^ //')"
+check "a metric with no data is left out" "0" "$(printf '%s\n' "$rich" | grep -c 'Battery used per hour')"
+check "verdict-only mode" "1" "$(MHK_DB="$RICH" HOME="$G" bash "$REPO/scripts/mac_report.sh" --verdict | grep -c '^[A-Z]')"
+
+echo "notifications"
+SHIM="$T/shim"; mkdir -p "$SHIM"
+printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "$MHK_SHIM_LOG/osascript.log"\n' > "$SHIM/osascript"
+printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "$MHK_SHIM_LOG/open.log"\n' > "$SHIM/open"
+printf '#!/bin/bash\ncase "$*" in *vm.loadavg*) echo "{ 9.00 9.00 9.00 }" ;; *) exec /usr/sbin/sysctl "$@" ;; esac\n' > "$SHIM/sysctl"
+chmod +x "$SHIM"/*
+nq() { HOME="$G" bash "$REPO/scripts/mac_notify.sh" "$@"; }
+check "defaults: watcher off, leak and report on" "watch off|leak on|report on" "$(nq status | awk '{print $1, $2}' | paste -sd '|' -)"
+nq watch on >/dev/null
+check "turned on" "watch on" "$(nq status | awk 'NR==1 {print $1, $2}')"
+nq watch off >/dev/null
+check "bad usage is refused" "1" "$(nq watch maybe >/dev/null 2>&1; echo $?)"
+
+# The watcher with a pretend load of 9: incident always logged, notification only when switched on.
+for mode in default on; do
+  W="$T/watch_$mode"; mkdir -p "$W/.mac-healthkit"; : > "$W/osascript.log"
+  [ "$mode" = on ] && printf 'watch_notifications=1\n' > "$W/.mac-healthkit/config"
+  HOME="$W" MHK_DB="$W/.mac-healthkit/mhk.db" MHK_SHIM_LOG="$W" PATH="$SHIM:$PATH" bash "$REPO/scripts/mac_watch.sh" >/dev/null 2>&1 || true
+  eval "inc_$mode=\$(sqlite3 \"$W/.mac-healthkit/mhk.db\" \"SELECT count(*) FROM events WHERE type = 'load_high'\")"
+  eval "sent_$mode=\$(grep -c 'High CPU Load' \"$W/osascript.log\" || true)"
+done
+check "watcher logs the incident whether or not notifications are on" "1 1" "$inc_default $inc_on"
+check "watcher is silent by default and speaks when switched on" "0 1" "$sent_default $sent_on"
+
+# The Sunday generator: writes the report, notifies with the verdict, opens it; both can be switched off.
+: > "$G/osascript.log"; : > "$G/open.log"
+HOME="$G" MHK_DB="$RICH" MHK_SHIM_LOG="$G" PATH="$SHIM:$PATH" bash "$REPO/scripts/mac_report_gen.sh"
+rep=$(ls "$G/.mac-healthkit/reports/"weekly_*.txt)
+check "report file written, verdict heading first" "VERDICT" "$(sed -n 4p "$rep")"
+check "notification carries the verdict" "1" "$(grep -c 'Weekly Mac report' "$G/osascript.log")"
+check "report opened" "1" "$(grep -c 'weekly_' "$G/open.log")"
+printf 'auto_open=0\nreport_notification=0\n' > "$G/.mac-healthkit/config"
+HOME="$G" MHK_DB="$RICH" MHK_SHIM_LOG="$G" PATH="$SHIM:$PATH" bash "$REPO/scripts/mac_report_gen.sh"
+check "both can be switched off" "1 1" "$(grep -c . "$G/osascript.log") $(grep -c . "$G/open.log")"
+
 echo "logger end to end (as launchd runs it: /bin/bash, errors swallowed)"
 # Every collector inside the logger hides its errors so a failure never costs
 # the CSV row, which also means a broken collector fails silently. Run the

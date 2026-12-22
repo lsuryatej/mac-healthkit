@@ -697,6 +697,7 @@ SELECT 'cpu',
        WHEN throttled_pct > 0 OR overloaded_pct > 3 THEN 'watch' ELSE 'good' END,
   CASE WHEN load_avg IS NULL THEN 'No CPU readings yet'
        WHEN throttled_pct > 0 THEN printf('Throttled %.1f%% of the time', throttled_pct)
+       WHEN overloaded_pct > 3 THEN printf('Busy: load above the %d cores %.0f%% of the time (average %.1f)', CAST((SELECT ncpu FROM a_params) AS INTEGER), overloaded_pct, load_avg)
        ELSE printf('Calm (average load %.1f on %d cores), never throttled', load_avg, CAST((SELECT ncpu FROM a_params) AS INTEGER)) END
 FROM a_recent
 UNION ALL
@@ -771,3 +772,119 @@ ORDER BY m.month, cpu_rank;
 
 CREATE TEMP VIEW a_apps_coverage AS
 SELECT min(ts) AS first_ts, max(ts) AS last_ts, count(DISTINCT ts) AS samples FROM main.app_samples;
+
+-- ── The weekly report: this week vs last week (Phase 5) ──────────────────────
+-- "This week" is the 7 days up to the latest sample, "last week" the 7 before.
+-- A previous week with under a day of samples is left out rather than compared.
+CREATE TEMP TABLE a_wk AS
+SELECT CASE WHEN ts > datetime((SELECT latest_ts FROM a_params), '-7 days') THEN 'cur' ELSE 'prev' END AS wk, *
+FROM x WHERE ts > datetime((SELECT latest_ts FROM a_params), '-14 days');
+
+CREATE TEMP TABLE a_week_stats AS
+SELECT wk, count(*) AS n,
+  round(count(*) * 5 / 60.0, 1)                                                    AS hours_awake,
+  round(avg(load_1m), 1)                                                           AS load_avg,
+  round(avg(swap_used_mb) / 1024.0, 1)                                             AS swap_avg_gb,
+  round(100.0 * sum(mem_pressure_level > 1) / nullif(count(mem_pressure_level), 0), 1) AS pressure_warn_pct,
+  round(100.0 * sum(power_source = 'battery') / nullif(count(power_source), 0))    AS on_battery_pct,
+  max(battery_cycle_count) - min(battery_cycle_count)                              AS cycles_added,
+  round(min(disk_free_gb))                                                         AS disk_low_gb
+FROM a_wk GROUP BY wk;
+
+CREATE TEMP TABLE a_week_drain AS
+WITH p AS (
+  SELECT ts, battery_pct, power_source, gap_min,
+    lag(battery_pct) OVER (ORDER BY ts) AS pp, lag(power_source) OVER (ORDER BY ts) AS ps
+  FROM x
+)
+SELECT CASE WHEN ts > datetime((SELECT latest_ts FROM a_params), '-7 days') THEN 'cur' ELSE 'prev' END AS wk,
+  round(sum(pp - battery_pct) / (sum(gap_min) / 60.0), 1) AS pct_per_hour
+FROM p
+WHERE ts > datetime((SELECT latest_ts FROM a_params), '-14 days')
+  AND power_source = 'battery' AND ps = 'battery' AND gap_min <= 11
+  AND battery_pct IS NOT NULL AND pp IS NOT NULL AND pp >= battery_pct
+GROUP BY wk HAVING sum(gap_min) >= 120;
+
+CREATE TEMP TABLE a_week_wakes AS   -- the power log only goes back about a week, so last week is often missing
+SELECT CASE WHEN ts > datetime((SELECT max(ts) FROM main.wakes), '-7 days') THEN 'cur' ELSE 'prev' END AS wk,
+  round(count(*) / 7.0) AS per_day,
+  (SELECT min(ts) FROM main.wakes) <= datetime((SELECT max(ts) FROM main.wakes), '-13 days') AS covered
+FROM main.wakes
+WHERE kind = 'dark' AND ts > datetime((SELECT max(ts) FROM main.wakes), '-14 days')
+GROUP BY wk;
+
+CREATE TEMP TABLE a_week_counts AS
+SELECT CASE WHEN ts > datetime((SELECT latest_ts FROM a_params), '-7 days') THEN 'cur' ELSE 'prev' END AS wk,
+  sum(type = 'leak') AS leaks, sum(type <> 'leak') AS alerts
+FROM main.events WHERE ts > datetime((SELECT latest_ts FROM a_params), '-14 days') GROUP BY wk;
+
+-- lower_better: 1 lower is better, 0 higher is better, NULL just informational.
+CREATE TEMP VIEW a_week_metrics AS
+WITH c AS (SELECT * FROM a_week_stats WHERE wk = 'cur'),
+     p AS (SELECT * FROM a_week_stats WHERE wk = 'prev' AND n >= 288)
+SELECT 1 AS ord, 'Hours awake' AS label, (SELECT hours_awake FROM c) AS cur, (SELECT hours_awake FROM p) AS prev, '%d h' AS fmt, NULL AS lower_better
+UNION ALL SELECT 2, 'Average CPU load', (SELECT load_avg FROM c), (SELECT load_avg FROM p), '%.1f', 1
+UNION ALL SELECT 3, 'Swap in use, average', (SELECT swap_avg_gb FROM c), (SELECT swap_avg_gb FROM p), '%.1f GB', 1
+UNION ALL SELECT 4, 'Memory pressure warnings', (SELECT pressure_warn_pct FROM c), (SELECT pressure_warn_pct FROM p), '%.1f%%', 1
+UNION ALL SELECT 5, 'Time on battery', (SELECT on_battery_pct FROM c), (SELECT on_battery_pct FROM p), '%d%%', NULL
+UNION ALL SELECT 6, 'Battery used per hour', (SELECT pct_per_hour FROM a_week_drain WHERE wk = 'cur'),
+  (SELECT pct_per_hour FROM a_week_drain WHERE wk = 'prev' AND EXISTS (SELECT 1 FROM p)), '%.1f%%', 1
+UNION ALL SELECT 7, 'Charge cycles added', (SELECT cycles_added FROM c), (SELECT cycles_added FROM p), '%d', 1
+UNION ALL SELECT 8, 'Lowest free disk', (SELECT disk_low_gb FROM c), (SELECT disk_low_gb FROM p), '%d GB', 0
+UNION ALL SELECT 9, 'Background wakes a day', (SELECT per_day FROM a_week_wakes WHERE wk = 'cur'), (SELECT per_day FROM a_week_wakes WHERE wk = 'prev' AND covered), '%d', 1
+UNION ALL SELECT 10, 'Runaway memory flagged', (SELECT coalesce(leaks, 0) FROM a_week_counts WHERE wk = 'cur'),
+  (SELECT leaks FROM a_week_counts WHERE wk = 'prev' AND EXISTS (SELECT 1 FROM p)), '%d', 1
+UNION ALL SELECT 11, 'Alerts logged', (SELECT coalesce(alerts, 0) FROM a_week_counts WHERE wk = 'cur'),
+  (SELECT alerts FROM a_week_counts WHERE wk = 'prev' AND EXISTS (SELECT 1 FROM p)), '%d', 1;
+
+-- What to do about it: battery habits, anything the checklist flagged, and
+-- storage, memory or CPU if they are not in good shape.
+CREATE TEMP VIEW a_actions AS
+SELECT 10 AS ord, 'Battery: charge shallower' AS title,
+  printf('It dropped below 20%% on %d of the last 30 days. Plugging in around 30%% is easier on the cells.', days_below_20) AS detail,
+  NULL AS fix
+FROM a_battery_habits
+WHERE window_name = 'last_30_days' AND days_below_20 >= 4 AND (SELECT status FROM a_status WHERE area = 'battery') IN ('watch', 'bad')
+UNION ALL
+SELECT 11, 'Battery: less time at 100%',
+  printf('It sat full on the charger for about %d hours in the last 30 days. Optimized Battery Charging (System Settings > Battery > Battery Health) or an 80%% limit helps on desk days.', CAST(hours_full_on_ac AS INTEGER)),
+  NULL
+FROM a_battery_habits
+WHERE window_name = 'last_30_days' AND hours_full_on_ac >= 60 AND (SELECT status FROM a_status WHERE area = 'battery') IN ('watch', 'bad')
+UNION ALL
+SELECT 12, 'Battery', label || '. Charging habits look gentle; heat is the other usual cause of fast wear.', NULL
+FROM a_status
+WHERE area = 'battery' AND status IN ('watch', 'bad')
+  AND NOT EXISTS (SELECT 1 FROM a_battery_habits WHERE window_name = 'last_30_days' AND (days_below_20 >= 4 OR hours_full_on_ac >= 60))
+UNION ALL
+SELECT 20 + ord, title, evidence || coalesce(' ' || fix_note, ''), fix FROM a_drains WHERE status IN ('watch', 'bad')
+UNION ALL
+SELECT 40, upper(substr(area, 1, 1)) || substr(area, 2), label, NULL
+FROM a_status WHERE area IN ('storage', 'memory', 'cpu') AND status IN ('watch', 'bad')
+ORDER BY ord;
+
+CREATE TEMP VIEW a_week_news AS
+SELECT 1 AS ord, ts AS at, 'Runaway memory' AS kind, detail AS text
+FROM main.events WHERE type = 'leak' AND ts > datetime((SELECT latest_ts FROM a_params), '-7 days')
+UNION ALL
+SELECT 2, ts, 'App spike', printf('load %d, %s', CAST(load_1m AS INTEGER), proc)
+FROM a_spikes WHERE cause = 'app' AND ts > datetime((SELECT latest_ts FROM a_params), '-7 days')
+UNION ALL
+SELECT 3, '', 'New background item', name || ' (' || detail || ')' FROM a_agents_new
+UNION ALL
+SELECT 4, to_ts, 'Logging gap', printf('%.1f days with no samples', days)
+FROM a_gaps WHERE to_ts > datetime((SELECT latest_ts FROM a_params), '-7 days')
+UNION ALL
+SELECT 5, '', 'Folder growth', printf('%s %+.1f GB since the last snapshot', path, change_gb)
+FROM a_disk_growth
+WHERE window_name = 'since_last' AND abs(change_gb) >= 1 AND until >= date((SELECT latest_ts FROM a_params), '-7 days')
+ORDER BY ord, at;
+
+CREATE TEMP VIEW a_week_alerts AS
+SELECT CASE type WHEN 'load_high' THEN 'high CPU load' WHEN 'heavy_tabs' THEN 'heavy browser tabs'
+  WHEN 'mem_hog' THEN 'an app using over 3 GB' WHEN 'mem_low' THEN 'low free memory'
+  WHEN 'thermal' THEN 'thermal throttling' WHEN 'battery_low' THEN 'low battery' ELSE type END AS label,
+  count(*) AS n
+FROM main.events
+WHERE type <> 'leak' AND ts > datetime((SELECT latest_ts FROM a_params), '-7 days')
+GROUP BY type ORDER BY n DESC;

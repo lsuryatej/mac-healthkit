@@ -116,7 +116,7 @@ while IFS=$'\t' read -r kind pid app name mb growth minutes key; do
     2>/dev/null || true
 
   # The one notification v2 keeps on by default: nothing else can name the tab.
-  if [ "${MHK_LEAK_NOTIFY:-1}" = "1" ]; then
+  if [ "${MHK_LEAK_NOTIFY:-$(mhk_config_get leak_notifications 1)}" = "1" ]; then
     safe=$(printf '%s' "$msg" | tr -d '"\\')
     osascript -e "display notification \"$safe\" with title \"Memory growing\" subtitle \"mac-healthkit\"" 2>/dev/null || true
   fi

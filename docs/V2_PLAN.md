@@ -216,11 +216,14 @@ _Exit: opens offline in <1 s, all 10 sections render from real data, works in li
 **4b. Attribution engine** (2–3 days) ✓ done 2026-10-23: `helpers/mhk-probe.c` (phys_footprint, CPU ns, billed energy, wakeups via libproc; ps fallback), `scripts/lib/procs.sh` app roll-up → `app_samples`, `scripts/mac_leak.sh` + `com.machealthkit.leak` (2 min) → `leaks`, `scripts/lib/tabs.sh` + `mhk tabs on [--js]`. Still to verify on a real runaway tab: whether `execute javascript` reloads discarded tabs (JS is off unless `--js`); Dia `start trace` spike not done. app roll-up (Layer 1) first, since it fixes every existing panel;
 then the leak detector; then opt-in tab attribution for Arc/Dia with permission onboarding; a spike on Dia
 tracing. _Exit: a synthetic leaking tab (a test page that allocates steadily) is named correctly within 5 min._
+_Status 2026-12-22: not met as written. The detector works on real leaks (Dia flagged at 9.4 GB on 2026-12-17), but
+the "growing" rule needs 20 minutes of history, so only the 6 GB "huge" rule can fire within 5 minutes. Tab naming
+is still unverified on a real runaway tab: it is opt-in (`mhk tabs on`) and was off._
 
 **4c. Hidden drains** (2 days), first part ✓ done 2026-10-23: dark wakes, sleep blockers and sleep drain (`scripts/lib/power.sh`, `wakes` + `assertions` tables, Sleep and Hidden drains dashboard sections). Finding: ~205 dark wakes/day but only 0.2%/h drain asleep, so wakes are not the battery-wear cause. Second part ✓ done 2026-10-24: charger audit, battery life by month, power draw per app on battery (`power_samples`, schema 4). No battery temperature is exposed without SMC, so the heat check is dropped (Vorssaint covers SMC). Third part ✓ done 2026-10-24: weekly scan (`scripts/lib/scan.sh`, `scan_items`, schema 5) for Chromium copies, Spotlight-indexed dev folders (23 folders, 204k files here), new launch agents and cache space (~30 GB, npm cache 13.5 GB); ~20 s CPU once a week. Phase 4c complete. Originally listed: collectors and checks for the table above, starting with dark wakes and
 sleep blockers (the strongest evidence today), then the charger audit and drain correlation.
 
-**5. Report + CLI parity** (1 day) — weekly report rebuilt on the same views, verdict-first;
+**5. Report + CLI parity** (1 day) ✓ done 2026-10-26: `scripts/mac_report.sh` (verdict, status, this week vs last, worth doing, what happened, pipeline check, all from `analysis.sql`), `mac_report_gen.sh` rewritten (notification carries the verdict), watcher notifications off by default with incidents still logged, `mhk notify`, `scripts/lib/config.sh`, README v2. — weekly report rebuilt on the same views, verdict-first;
 watcher notifications default off (Vorssaint alerts), incidents still logged. README v2.
 
 **2.1 — Menu-bar wrapper** (later) — small SwiftUI app: menu-bar glyph shows the verdict colour only,

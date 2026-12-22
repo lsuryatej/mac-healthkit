@@ -113,7 +113,7 @@ run_check() {
 run_weekly() {
   echo ""
   sep
-  bash "${SCRIPT_DIR}/mac_weekly_report.sh"
+  bash "${SCRIPT_DIR}/mac_report.sh" || true
   sep
 }
 
@@ -312,7 +312,7 @@ main_menu() {
     sep
     echo ""
     printf "  ${BWHITE}1${RESET}  Health check            ${DGRAY}full diagnostic snapshot${RESET}\n"
-    printf "  ${BWHITE}2${RESET}  Weekly trend report     ${DGRAY}last 7 days from your log${RESET}\n"
+    printf "  ${BWHITE}2${RESET}  Weekly report           ${DGRAY}verdict first, this week vs last${RESET}\n"
     printf "  ${BWHITE}3${RESET}  Disk growth check       ${DGRAY}what's eating ~/Library space${RESET}\n"
     printf "  ${BWHITE}4${RESET}  Quick fixes             ${DGRAY}safe commands to try now${RESET}\n"
     printf "  ${BWHITE}5${RESET}  Latest Sunday report    ${DGRAY}the auto-generated weekly file${RESET}\n"
@@ -344,6 +344,8 @@ case "${1:-}" in
   ui)       shift; exec bash "$SCRIPT_DIR/mac_ui.sh" "$@" ;;
   tabs)     shift; exec bash "$SCRIPT_DIR/mac_tabs.sh" "$@" ;;
   leaks)    exec bash "$SCRIPT_DIR/mac_leak.sh" ;;
+  report)   exec bash "$SCRIPT_DIR/mac_report.sh" ;;
+  notify)   shift; exec bash "$SCRIPT_DIR/mac_notify.sh" "$@" ;;
   doctor)   exec bash "$SCRIPT_DIR/mac_doctor.sh" ;;
   check)    shift; exec bash "$SCRIPT_DIR/mac_check.sh" "$@" ;;
   weekly)   shift; exec bash "$SCRIPT_DIR/mac_weekly_report.sh" "$@" ;;
@@ -355,6 +357,8 @@ case "${1:-}" in
     printf "  export    all trends and the verdict as JSON (--out FILE)\n"
     printf "  tabs      name the browser tab behind runaway memory (on [--js] | off | status | test)\n"
     printf "  leaks     check for runaway memory right now\n"
+    printf "  report    this week's report, verdict first\n"
+    printf "  notify    choose which notifications are sent (watch, leak, report)\n"
     exit 0 ;;
   *) printf "mhk: unknown command '%s' (try: mhk help)\n" "$1" >&2; exit 1 ;;
 esac

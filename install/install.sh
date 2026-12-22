@@ -85,6 +85,8 @@ SCRIPTS=(
   "$REPO_ROOT/scripts/mac_ui.sh"
   "$REPO_ROOT/scripts/mac_leak.sh"
   "$REPO_ROOT/scripts/mac_tabs.sh"
+  "$REPO_ROOT/scripts/mac_report.sh"
+  "$REPO_ROOT/scripts/mac_notify.sh"
   "$REPO_ROOT/personas/engineer.sh"
   "$REPO_ROOT/personas/plaintext.sh"
   "$REPO_ROOT/personas/girlypop.sh"
@@ -101,10 +103,20 @@ echo -e "  ${GREEN}✓${RESET} Created: $LOG_DIR"
 echo -e "  ${GREEN}✓${RESET} Created: $SNAP_DIR"
 echo -e "  ${GREEN}✓${RESET} Created: $REPORTS_DIR"
 
-# Default config (only if absent — never clobber user settings)
+# Default config (only if absent: never clobber user settings). A key that is
+# missing falls back to the default shown here, so older configs keep working.
 if [ ! -f "$DATA_DIR/config" ]; then
-  printf '# mac-healthkit settings\n# auto_open=1 opens the weekly report when it is generated (Sundays 7 pm)\nauto_open=1\n' \
-    > "$DATA_DIR/config"
+  cat > "$DATA_DIR/config" <<'CONFIG'
+# mac-healthkit settings (change with `mhk notify` and `mhk tabs`, or edit by hand)
+# Weekly report: opened when generated (Sundays 7 pm), with a notification that carries the verdict
+auto_open=1
+report_notification=1
+# Alerts for CPU load, memory, battery and heavy tabs. Off: a live monitor does this better, and
+# incidents are logged for the dashboard either way. `mhk notify watch on` turns it on.
+watch_notifications=0
+# Runaway memory, naming the app (and the browser tab when `mhk tabs on`)
+leak_notifications=1
+CONFIG
   echo -e "  ${GREEN}✓${RESET} Created: $DATA_DIR/config"
 fi
 
@@ -193,10 +205,11 @@ echo ""
 echo "  That's it. The interactive menu will guide you from there."
 echo ""
 echo "  Background logger runs every 5 min automatically (launchd)."
-echo "  Background watcher alerts via macOS notifications every 15 min (launchd)."
+echo "  Background watcher logs incidents every 15 min (launchd); its notifications are off: mhk notify watch on"
 echo "  Leak detector checks for runaway memory every 2 min and names the app (launchd)."
 echo "  To also name the browser tab: mhk tabs on"
-echo "  Weekly report generates automatically every Sunday at 7 pm and opens itself."
+echo "  Weekly report, verdict first, generates every Sunday at 7 pm and opens itself."
+echo "  Dashboard with months of history: mhk ui"
 echo ""
 echo "  Log data: $LOG_DIR/health.csv"
 echo "  Snapshots: $SNAP_DIR/"

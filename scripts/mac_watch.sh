@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # mac_watch.sh — Passive background alerter via macOS notifications
-# Runs every 15 minutes via launchd (runaway memory is the leak detector's job, every 2 min). Sends native notifications on threshold breach.
+# Runs every 15 minutes via launchd and records incidents (runaway memory is the
+# leak detector's job, every 2 min). Sends native notifications only when
+# watch_notifications=1 in ~/.mac-healthkit/config (`mhk notify watch on`).
 # Part of mac-healthkit: https://github.com/yourusername/mac-healthkit
 # License: GPL-3.0
 set -euo pipefail
@@ -11,6 +13,11 @@ EVENTS_FILE="$STATE_DIR/logs/events.csv"
 DEBOUNCE_MINUTES=30
 # shellcheck source=lib/db.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/db.sh"
+# shellcheck source=lib/config.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/config.sh"
+# Off by default: live alerts are what Vorssaint and iStat Menus are for. The
+# watcher still records every incident for the dashboard (`mhk notify watch on`).
+WATCH_NOTIFY=$(mhk_config_get watch_notifications 0)
 
 mkdir -p "$STATE_DIR" "$STATE_DIR/logs"
 touch "$STATE_FILE"
@@ -43,6 +50,7 @@ debounce_record() {
 send_notification() {
   local title="$1"
   local message="$2"
+  [ "$WATCH_NOTIFY" = "1" ] || return 0
   osascript -e "display notification \"${message}\" with title \"${title}\" subtitle \"mac-healthkit\"" \
     2>/dev/null || true
 }

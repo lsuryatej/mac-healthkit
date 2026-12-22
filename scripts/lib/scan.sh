@@ -59,7 +59,7 @@ _mhk_scan_devdirs() {
 }
 
 _mhk_scan_disk() {
-  local entry label p size snaps swap
+  local entry label p size snaps swap tilde='~'   # a variable: bash 3.2 and 5 disagree on a literal ~ here
   # label|path, relative to home unless absolute. Nested paths (Homebrew inside
   # Caches) are listed for detail; analysis.sql leaves them out of totals.
   for entry in "Caches (all apps)|Library/Caches" "Homebrew downloads|Library/Caches/Homebrew" \
@@ -72,7 +72,7 @@ _mhk_scan_disk() {
     case "$p" in /*) ;; *) p="$MHK_SCAN_HOME/$p" ;; esac
     [ -e "$p" ] || continue
     size=$(du -sk "$p" 2>/dev/null | cut -f1) || true
-    [ -n "$size" ] && printf 'disk\t%s\t%s\t%s\t\n' "$label" "${p/#$MHK_SCAN_HOME/~}" "$size"
+    [ -n "$size" ] && printf 'disk\t%s\t%s\t%s\t\n' "$label" "${p/#$MHK_SCAN_HOME/$tilde}" "$size"
   done
   size=$(stat -f%z /private/var/vm/sleepimage 2>/dev/null) && printf 'disk\tSleep image\t/private/var/vm/sleepimage\t%s\t\n' $(( size / 1024 ))
   swap=$(ls -l /private/var/vm/swapfile* 2>/dev/null | awk '{s += $5} END {print int(s / 1024)}') || true
